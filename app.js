@@ -1,7 +1,11 @@
 /* ドラフト候補メーカー: 画面と記録 */
-(function () {
+(function (main) {
+  /* 古い画面が残っていて story.js が読み込まれていないときは、先に読み込む */
+  if (window.DraftStory) main();
+  else { var sc = document.createElement('script'); sc.src = 'story.js?v=2'; sc.onload = main; document.head.appendChild(sc); }
+})(function () {
   'use strict';
-  var G = window.DraftGen, D = window.DRAFT_DATA;
+  var G = window.DraftGen, D = window.DRAFT_DATA, ST = window.DraftStory;
   var KEY = { rec: 'psdraft.records.v1', batch: 'psdraft.batch.v1', set: 'psdraft.settings.v1' };
   var $ = function (id) { return document.getElementById(id); };
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function (m) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[m]; }); }
@@ -10,14 +14,38 @@
     try { localStorage.setItem(k, JSON.stringify(v)); return true; }
     catch (e) { toast('この端末に保存できませんでした。バックアップを書き出してください'); return false; }
   }
-  var toastT;
-  function toast(msg) { var t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(toastT); toastT = setTimeout(function () { t.classList.remove('on'); }, 2600); }
+  var toastT, undoData = null;
+  function toast(msg) {
+    var t = $('toast'); t.textContent = msg; t.classList.remove('act'); t.classList.add('on'); undoData = null;
+    clearTimeout(toastT); toastT = setTimeout(function () { t.classList.remove('on'); }, 2600);
+  }
+  /* 消す・戻す操作のあと、しばらく「元に戻す」を出す */
+  function snap() { return { recs: JSON.stringify(S.recs), batch: JSON.stringify(S.batch), set: JSON.stringify(S.set) }; }
+  function offerUndo(msg, before) {
+    var t = $('toast'); undoData = before;
+    t.innerHTML = '<span>' + esc(msg) + '</span><button type="button" data-act="undo">元に戻す</button>';
+    t.classList.add('on', 'act'); clearTimeout(toastT);
+    toastT = setTimeout(function () { t.classList.remove('on', 'act'); undoData = null; }, 9000);
+  }
+  function doUndo() {
+    if (!undoData) return;
+    var u = undoData; undoData = null;
+    S.recs = JSON.parse(u.recs); S.batch = JSON.parse(u.batch); S.set = JSON.parse(u.set);
+    store(KEY.rec, S.recs); store(KEY.batch, S.batch); store(KEY.set, S.set);
+    refreshAll(); toast('元に戻しました');
+  }
+  function refreshAll() {
+    $('cnt').textContent = S.recs.length;
+    renderMake(); if (S.tab === 'book') renderBook();
+    if (S.open) { if (candOf(S.open)) openSheet(S.open, true); else closeSheet(false); }
+  }
 
+  var DEF = { year: 2026, count: 12, cats: ['hs', 'univ', 'corp', 'indy'], kind: 'any' };
   var S = {
-    set: Object.assign({ year: 2026, count: 12, cats: ['hs', 'univ', 'corp', 'indy'], kind: 'any' }, load(KEY.set, {})),
+    set: Object.assign(JSON.parse(JSON.stringify(DEF)), load(KEY.set, {})),
     batch: load(KEY.batch, []),
     recs: load(KEY.rec, []),
-    tab: 'make', by: 'all', open: null
+    tab: 'make', by: 'all', open: null, view: 'data'
   };
   if (!Array.isArray(S.batch)) S.batch = [];
   if (!Array.isArray(S.recs)) S.recs = [];
@@ -36,6 +64,11 @@
   function fullName(c) { return c.name.sei + ' ' + c.name.mei; }
   function posText(c) { return c.isP ? '投手（' + ROLE[c.role] + '）' : c.posLabel; }
   function teamOf(r) { return r.team === 'other' ? (r.teamOther || '') : (r.team || ''); }
+  /* ストーリーがまだない記録（以前に採用したもの）には、開いたときに作る */
+  function ensureStory(r) {
+    if (!r.story || r.story.v !== ST.VERSION) { r.story = ST.build(r.c, 0); store(KEY.rec, S.recs); }
+    return r.story;
+  }
 
   function tierHtml(c) {
     var k = c.tier.key, n = k === 'kaibutsu' ? 3 : k === 'itsuzai' ? 2 : k === 'sokusen' ? 1 : 0;
@@ -72,7 +105,8 @@
       '<button type="button" data-act="inc" aria-label="1人増やす">＋</button></div></div></div>' +
       '<fieldset class="fld"><legend>区分（選んだ中から、実際のドラフトに近い割合で出ます）</legend><div class="chips">' + cats + '</div></fieldset>' +
       '<fieldset class="fld"><legend>守備</legend><div class="chips">' + kinds + '</div></fieldset>' +
-      '<button class="go" type="submit">候補を生成する</button></form><div id="results"></div>';
+      '<button class="go" type="submit">候補を生成する</button>' +
+      '<button type="button" class="btn-text" data-act="resetset">条件を最初に戻す</button></form><div id="results"></div>';
     renderResults();
   }
   function renderResults() {
@@ -81,7 +115,9 @@
     var hot = S.batch.filter(function (c) { return c.star >= 300; }).length;
     el.innerHTML = '<h2 id="res-h">できた候補</h2><p class="sum"><b>' + S.batch.length + '人</b>を★の高い順に並べています。' +
       (hot ? '★300以上が<b>' + hot + '人</b>います。' : '★300以上はいません。') + '気に入った候補は「採用する」で記録に残せます。</p>' +
-      '<ul class="plates">' + S.batch.map(function (c) { return '<li>' + plate(c, true) + '</li>'; }).join('') + '</ul>';
+      '<ul class="plates">' + S.batch.map(function (c) { return '<li>' + plate(c, true) + '</li>'; }).join('') + '</ul>' +
+      '<div class="tools"><button type="button" class="btn-line" data-act="clearbatch">できた候補を消す</button></div>' +
+      '<p class="note">消えるのはここに並んでいる候補だけで、採用した候補は残ります。</p>';
   }
   function readForm() {
     var y = parseInt($('f-year').value, 10), n = parseInt($('f-count').value, 10);
@@ -108,7 +144,9 @@
       el.innerHTML = '<p class="empty">まだ採用した候補はいません。<br>「候補を作る」で気に入った候補を採用すると、ここに並びます。</p>' + toolsHtml();
       return;
     }
-    var years = {};
+    var years = {}, built = false;
+    S.recs.forEach(function (r) { if (!r.story || r.story.v !== ST.VERSION) { r.story = ST.build(r.c, 0); built = true; } });
+    if (built) store(KEY.rec, S.recs);
     S.recs.forEach(function (r) { (years[r.year] = years[r.year] || []).push(r); });
     var ys = Object.keys(years).map(Number).sort(function (a, b) { return b - a; });
     if (S.by !== 'all' && !years[S.by]) S.by = 'all';
@@ -124,7 +162,8 @@
           '<span class="to">' + to + '</span>' +
           '<span class="n">' + esc(fullName(c)) + '</span><span class="st num"><small>★</small>' + c.star + '</span>' +
           '<span class="d">「' + esc(c.nick) + '」　' + esc(c.catLabel) + '・' + esc(posText(c)) + '　' + esc(c.team) + '</span>' +
-          (r.memo ? '<span class="m">' + esc(r.memo) + '</span>' : '') + '</button></li>';
+          (r.memo ? '<span class="m">' + esc(r.memo) + '</span>' : '') + '</button>' +
+          '<button type="button" class="rec-story" data-act="openstory" data-id="' + r.id + '"><b>ストーリー</b><span>' + esc(r.story.lead) + '</span></button></li>';
       }).join('') + '</ul>';
     });
     el.innerHTML = html + toolsHtml();
@@ -133,7 +172,12 @@
     return '<div class="tools">' +
       (S.recs.length ? '<button type="button" class="btn-line" data-act="copyall">一覧を文字でコピーする</button><button type="button" class="btn-line" data-act="export">バックアップを書き出す</button>' : '') +
       '<button type="button" class="btn-line" data-act="import">バックアップを読み込む</button></div>' +
-      '<p class="note">記録はこの端末のブラウザに保存されます。機種を変える前や、念のために、バックアップを書き出しておくと安心です。</p>';
+      '<p class="note">記録はこの端末のブラウザに保存されます。機種を変える前や、念のために、バックアップを書き出しておくと安心です。</p>' +
+      '<h3 class="yr">リセット</h3><div class="tools" style="margin-top:0">' +
+      (S.recs.length && S.by !== 'all' ? '<button type="button" class="btn-warn" data-act="clearyear">' + esc(S.by) + '年の記録を消す（' + S.recs.filter(function (r) { return String(r.year) === String(S.by); }).length + '人）</button>' : '') +
+      (S.recs.length ? '<button type="button" class="btn-warn" data-act="clearrecs">採用した候補をすべて消す（' + S.recs.length + '人）</button>' : '') +
+      '<button type="button" class="btn-warn" data-act="resetall">すべて最初の状態に戻す</button></div>' +
+      '<p class="note">' + (S.recs.length && S.by === 'all' ? '上で年を選ぶと、その年の記録だけを消せます。' : '') + '消した直後は、画面の下に出る「元に戻す」で取り消せます。</p>';
   }
 
   /* ---------- 基準と確率 ---------- */
@@ -172,6 +216,9 @@
       '<li>プロスピ2026の「スピリッツ」で、★と能力を目標にオリジナル選手を作る</li>' +
       '<li>ペナントの「人事」→「オリジナル選手登録」で入団させる（2軍に合流します）</li>' +
       '<li>「採用した候補」で、入った球団と順位、その後の成績をメモに残す</li></ol>' +
+      '<h2>ストーリーについて</h2><p class="lead">採用した候補には、生い立ちから引退後までのストーリーが付きます。候補を開いて「ストーリー」を押すと読めます。</p>' +
+      '<p class="note">中学・高校・大学などの場面は、球歴と年齢ごとの成績に合わせて書かれます。ドラフトの場面は入団メモの球団と順位に合わせて変わります。' +
+      '「その後の人生」は想像です。気に入らなければ「ストーリーを作り直す」で別の人生に変えられます。</p>' +
       '<p class="note">★と能力はこのツールの目安です。ゲームの★は基礎能力と特殊能力で決まるので、スピリッツで作るときは★を目標にして、能力は近い形に寄せてください。' +
       '選手の名前は架空で、学校・チーム名は実在のものです。</p>';
   }
@@ -184,7 +231,10 @@
   function abText(label, t) { return '<li class="txt"><span class="k">' + label + '</span><b class="num">' + esc(t) + '</b></li>'; }
   function detailHtml(c) {
     var r = recOf(c.id), a = c.ab, h = '';
+    if (r) h += '<div class="seg" role="tablist"><button type="button" role="tab" data-view="data" aria-selected="' + (S.view !== 'story') + '">データとメモ</button>' +
+      '<button type="button" role="tab" data-view="story" aria-selected="' + (S.view === 'story') + '">ストーリー</button></div>';
     h += plate(c, false);
+    if (r && S.view === 'story') return h + storyHtml(c, r);
     if (r) {
       var teamOpts = '<option value="">まだ決めていない</option>' + D.TEAMS.map(function (t) { return '<option value="' + t + '"' + (r.team === t ? ' selected' : '') + '>' + t + '</option>'; }).join('') +
         '<option value="other"' + (r.team === 'other' ? ' selected' : '') + '>その他（自分で書く）</option>';
@@ -195,9 +245,10 @@
         '<label class="fld"><span>指名順位</span><select class="inp" id="m-rank">' + rankOpts + '</select></label></div>' +
         '<label class="fld" id="m-other-w"' + (r.team === 'other' ? '' : ' hidden') + '><span>球団の名前</span><input class="inp" id="m-other" type="text" maxlength="30" value="' + esc(r.teamOther || '') + '"></label>' +
         '<label class="fld"><span>メモ（競合の数、背番号、入団後の成績など）</span><textarea class="inp" id="m-memo" maxlength="2000" placeholder="例：3球団競合のすえ入団。1年目は先発で8勝、新人王">' + esc(r.memo || '') + '</textarea></label>' +
-        '<div class="saved" id="m-saved" aria-live="polite"></div></div>';
+        '<div class="memo-foot"><span class="saved" id="m-saved" aria-live="polite"></span><button type="button" class="btn-text" data-act="clearmemo">入団メモを空にする</button></div></div>';
     } else {
-      h += '<div class="cta"><button type="button" class="btn-main" data-act="adopt" data-id="' + c.id + '">この候補を採用する</button></div>';
+      h += '<div class="cta"><button type="button" class="btn-main" data-act="adopt" data-id="' + c.id + '">この候補を採用する</button>' +
+        '<p class="note">採用すると、入団メモを書けるようになり、この選手の人生のストーリーができます。</p></div>';
     }
     /* プロフィール */
     var b = c.birth, refs = (c.ref || []).map(function (x) { return esc(x.name) + '（' + esc(x.desc) + '）★' + x.star; }).join('<br>');
@@ -246,6 +297,19 @@
       (r ? '<button type="button" class="btn-warn" data-act="unadopt" data-id="' + c.id + '">採用を取り消す</button>' : '') + '</div>';
     return h;
   }
+  function storyHtml(c, r) {
+    var st = ensureStory(r), chs = ST.chapters(c, r, st);
+    var h = '<div class="sec story"><p class="hook">' + esc(st.lead) + '</p><h2>人物像</h2><dl class="dl">' +
+      st.persona.map(function (x) { return '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>'; }).join('') + '</dl>';
+    chs.forEach(function (ch, i) {
+      h += '<h2>' + esc(ch.t) + '<small class="num">' + esc(ch.s) + '</small></h2>';
+      if (i === chs.length - 1) h += '<p class="note lead-note">ここから先は想像です。実際の歩みは、ペナントの結果を入団メモに残してください。</p>';
+      h += ch.p.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('');
+      if (ch.pending) h += '<p class="note lead-note">入団メモに球団と順位を書くと、ここに指名の場面が入ります。</p>';
+    });
+    return h + '</div><div class="foot"><button type="button" class="btn-line" data-act="copystory" data-id="' + c.id + '">ストーリーを文字でコピーする</button>' +
+      '<button type="button" class="btn-line" data-act="restory" data-id="' + c.id + '">ストーリーを作り直す</button></div>';
+  }
   function openSheet(id, keepScroll) {
     var c = candOf(id); if (!c) return;
     var sh = $('sheet'), was = sh.hidden, top = sh.scrollTop;
@@ -267,16 +331,16 @@
   /* ---------- 採用と記録 ---------- */
   function adopt(id) {
     var c = candOf(id); if (!c || recOf(id)) return;
-    S.recs.push({ id: c.id, c: c, year: c.year, team: '', teamOther: '', rank: '', memo: '', at: Date.now() });
+    S.recs.push({ id: c.id, c: c, year: c.year, team: '', teamOther: '', rank: '', memo: '', at: Date.now(), story: ST.build(c, 0) });
     if (!store(KEY.rec, S.recs)) { S.recs.pop(); return; }
     $('cnt').textContent = S.recs.length;
     renderResults();
-    if (S.open === id) { openSheet(id, false); toast('採用しました。入団メモを書けます'); }
-    else toast('採用しました。「採用した候補」に入団メモを書けます');
+    if (S.open === id) { S.view = 'data'; openSheet(id, false); toast('採用しました。入団メモとストーリーができました'); }
+    else toast('採用しました。「採用した候補」でメモとストーリーを見られます');
   }
   function unadopt(id) {
     if (!recOf(id)) return;
-    if (!window.confirm('採用を取り消すと、入団メモも消えます。取り消しますか？')) return;
+    var before = snap();
     S.recs = S.recs.filter(function (r) { return r.id !== id; });
     store(KEY.rec, S.recs);
     $('cnt').textContent = S.recs.length;
@@ -284,7 +348,49 @@
     var inBatch = S.batch.some(function (c) { return c.id === id; });
     if (inBatch && S.tab !== 'book') openSheet(id, false); else closeSheet(false);
     if (S.tab === 'book') renderBook();
-    toast('採用を取り消しました');
+    offerUndo('採用を取り消しました', before);
+  }
+
+  /* ---------- リセット ---------- */
+  function clearBatch() {
+    if (!S.batch.length) return;
+    var before = snap(); S.batch = []; store(KEY.batch, S.batch); renderResults();
+    offerUndo('できた候補を消しました', before);
+  }
+  function resetSet() {
+    var before = snap(); S.set = JSON.parse(JSON.stringify(DEF)); store(KEY.set, S.set); renderMake();
+    offerUndo('条件を最初に戻しました', before);
+  }
+  function clearYear() {
+    var y = String(S.by), n = S.recs.filter(function (r) { return String(r.year) === y; }).length;
+    if (!n || !window.confirm(y + '年の記録（' + n + '人）を消します。入団メモとストーリーも消えます。')) return;
+    var before = snap(); S.recs = S.recs.filter(function (r) { return String(r.year) !== y; }); S.by = 'all';
+    store(KEY.rec, S.recs); renderBook(); renderResults();
+    offerUndo(y + '年の記録を消しました', before);
+  }
+  function clearRecs() {
+    if (!S.recs.length || !window.confirm('採用した候補をすべて消します（' + S.recs.length + '人）。入団メモとストーリーも消えます。')) return;
+    var before = snap(); S.recs = []; S.by = 'all'; store(KEY.rec, S.recs); renderBook(); renderResults();
+    offerUndo('採用した候補をすべて消しました', before);
+  }
+  function resetAll() {
+    if (!window.confirm('すべて最初の状態に戻します。採用した候補、できた候補、生成の条件が消えます。')) return;
+    var before = snap(); S.recs = []; S.batch = []; S.set = JSON.parse(JSON.stringify(DEF)); S.by = 'all';
+    store(KEY.rec, S.recs); store(KEY.batch, S.batch); store(KEY.set, S.set);
+    renderMake(); renderBook();
+    offerUndo('すべて最初の状態に戻しました', before);
+  }
+  function clearMemo() {
+    var r = recOf(S.open); if (!r) return;
+    var before = snap(); r.team = ''; r.teamOther = ''; r.rank = ''; r.memo = ''; r.year = r.c.year;
+    store(KEY.rec, S.recs); openSheet(r.id, true);
+    offerUndo('入団メモを空にしました', before);
+  }
+  function reStory(id) {
+    var r = recOf(id); if (!r) return;
+    var before = snap(); r.story = ST.build(r.c, ((r.story && r.story.salt) || 0) + 1);
+    store(KEY.rec, S.recs); openSheet(id, false);
+    offerUndo('ストーリーを作り直しました', before);
   }
   var savedT;
   function saveMemo() {
@@ -375,9 +481,10 @@
     window.scrollTo(0, 0);
   }
   document.addEventListener('click', function (e) {
-    var el = e.target.closest ? e.target.closest('[data-tab],[data-act],[data-cat],[data-kind]') : null; if (!el) return;
+    var el = e.target.closest ? e.target.closest('[data-tab],[data-act],[data-cat],[data-kind],[data-view]') : null; if (!el) return;
     var d = el.dataset;
     if (d.tab) { setTab(d.tab); return; }
+    if (d.view) { S.view = d.view; if (S.open) openSheet(S.open, false); return; }
     if (d.cat) {
       var i = S.set.cats.indexOf(d.cat); if (i >= 0) S.set.cats.splice(i, 1); else S.set.cats.push(d.cat);
       S.set.cats = G.CAT_KEYS.filter(function (k) { return S.set.cats.indexOf(k) >= 0; });
@@ -391,13 +498,23 @@
     switch (d.act) {
       case 'inc': case 'dec':
         var f = $('f-count'), n = parseInt(f.value, 10) || 0; f.value = Math.max(1, Math.min(60, n + (d.act === 'inc' ? 1 : -1))); readForm(); break;
-      case 'open': openSheet(d.id); break;
+      case 'open': S.view = 'data'; openSheet(d.id); break;
+      case 'openstory': S.view = 'story'; openSheet(d.id); break;
       case 'close': closeSheet(false); break;
       case 'adopt': adopt(d.id); break;
       case 'unadopt': unadopt(d.id); break;
       case 'copy': var c = candOf(d.id); if (c) copyText(candText(c, recOf(d.id)), 'コピーしました'); break;
       case 'copyall': copyText(listText(), '一覧をコピーしました'); break;
       case 'export': exportData(); break;
+      case 'undo': doUndo(); break;
+      case 'clearbatch': clearBatch(); break;
+      case 'resetset': resetSet(); break;
+      case 'clearyear': clearYear(); break;
+      case 'clearrecs': clearRecs(); break;
+      case 'resetall': resetAll(); break;
+      case 'clearmemo': clearMemo(); break;
+      case 'restory': reStory(d.id); break;
+      case 'copystory': var rr = recOf(d.id); if (rr) copyText(ST.toText(rr.c, rr, ensureStory(rr)), 'ストーリーをコピーしました'); break;
       case 'import': $('file').value = ''; $('file').click(); break;
     }
   });
@@ -414,4 +531,4 @@
 
   $('cnt').textContent = S.recs.length;
   renderMake(); renderGuide();
-})();
+});
