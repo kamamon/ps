@@ -1,8 +1,16 @@
 /* ドラフト候補メーカー: 画面と記録 */
 (function (main) {
-  /* 古い画面が残っていて story.js が読み込まれていないときは、先に読み込む */
-  if (window.DraftStory) main();
-  else { var sc = document.createElement('script'); sc.src = 'story.js?v=2'; sc.onload = main; document.head.appendChild(sc); }
+  /* 古い画面が残っていて新しい部品が読み込まれていないときは、足りないものを先に読み込む */
+  var W = window, need = [], i;
+  if (!(W.DRAFT_DATA && W.DRAFT_DATA.ROOTS)) need.push('data2.js');
+  if (!(W.DraftStory && W.DraftStory.VERSION >= 2 && W.DraftStory.build)) {
+    if (!(W.STORY_BANK && W.STORY_BANK.pDay)) for (i = 1; i <= 8; i++) need.push('story-b' + i + '.js');
+    need.push('story.js', 'story-pro.js');
+  }
+  (function next() {
+    if (!need.length) { main(); return; }
+    var sc = document.createElement('script'); sc.src = need.shift() + '?v=3'; sc.onload = next; sc.onerror = next; document.head.appendChild(sc);
+  })();
 })(function () {
   'use strict';
   var G = window.DraftGen, D = window.DRAFT_DATA, ST = window.DraftStory;
@@ -40,13 +48,15 @@
     if (S.open) { if (candOf(S.open)) openSheet(S.open, true); else closeSheet(false); }
   }
 
-  var DEF = { year: 2026, count: 12, cats: ['hs', 'univ', 'corp', 'indy'], kind: 'any' };
+  var DEF = { year: 2026, count: 12, cats: ['hs', 'univ', 'corp', 'indy', 'ovs'], kind: 'any', mlb: false, roots: false, v: 2 };
   var S = {
     set: Object.assign(JSON.parse(JSON.stringify(DEF)), load(KEY.set, {})),
     batch: load(KEY.batch, []),
     recs: load(KEY.rec, []),
     tab: 'make', by: 'all', open: null, view: 'data'
   };
+  /* 以前の設定には「海外」がないので、一度だけ足す */
+  (function () { var old = load(KEY.set, null); if (old && !old.v && Array.isArray(S.set.cats) && S.set.cats.indexOf('ovs') < 0) S.set.cats.push('ovs'); S.set.v = 2; })();
   if (!Array.isArray(S.batch)) S.batch = [];
   if (!Array.isArray(S.recs)) S.recs = [];
 
@@ -65,9 +75,18 @@
   function posText(c) { return c.isP ? '投手（' + ROLE[c.role] + '）' : c.posLabel; }
   function teamOf(r) { return r.team === 'other' ? (r.teamOther || '') : (r.team || ''); }
   /* ストーリーがまだない記録（以前に採用したもの）には、開いたときに作る */
+  function memoOf(r) { return { year: r.year, team: teamOf(r), rank: r.rank }; }
+  /* 記録には「何番目のストーリーか」だけを残し、文章は開くたびに同じものを組み立てる */
   function ensureStory(r) {
-    if (!r.story || r.story.v !== ST.VERSION) { r.story = ST.build(r.c, 0); store(KEY.rec, S.recs); }
-    return r.story;
+    if (!r.story || r.story.v !== 2) { r.story = { v: 2, salt: (r.story && r.story.salt) || 0 }; store(KEY.rec, S.recs); }
+    return ST.build(r.c, r.story.salt, memoOf(r));
+  }
+  function extraTags(c) {
+    var t = [];
+    if (c.mlb) t.push(c.mlb === 2 ? 'メジャーも注目' : 'メジャー志向');
+    if (c.ovs) t.push(c.route || '海外組');
+    if (c.roots) t.push(c.roots.deg === 'half' ? 'ハーフ' : 'クォーター');
+    return t;
   }
 
   function tierHtml(c) {
@@ -81,7 +100,8 @@
       '<div class="pos" aria-hidden="true">' + POSG[c.pos] + '</div>' +
       '<div class="who"><h3 class="nm">' + esc(fullName(c)) + '<small>' + esc(c.name.seiK + ' ' + c.name.meiK) + '</small></h3>' +
       '<p class="nick">「' + esc(c.nick) + '」</p>' +
-      '<p class="meta">' + esc(c.catLabel) + '　' + esc(posText(c)) + '　' + c.throws + '投' + c.bats + '打　' + c.h + 'cm' + c.w + 'kg<br>' + esc(c.team) + '</p></div>' +
+      '<p class="meta">' + esc(c.catLabel) + '　' + esc(posText(c)) + '　' + c.throws + '投' + c.bats + '打　' + c.h + 'cm' + c.w + 'kg<br>' + esc(c.team) + '</p>' +
+      (extraTags(c).length ? '<ul class="xt">' + extraTags(c).map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ul>' : '') + '</div>' +
       '<div class="star"><span class="s">★</span><span class="v num">' + c.star + '</span>' + tierHtml(c) + '</div>' +
       (acts ? '<div class="acts"><button type="button" class="btn-ghost" data-act="open" data-id="' + c.id + '">くわしく見る</button>' +
         (adopted ? '<button type="button" class="btn-done" data-act="open" data-id="' + c.id + '">採用済み</button>'
@@ -97,6 +117,9 @@
     var kinds = [['any', 'おまかせ'], ['p', '投手だけ'], ['f', '野手だけ']].map(function (x) {
       return '<button type="button" class="chip" data-kind="' + x[0] + '" aria-pressed="' + (S.set.kind === x[0]) + '">' + x[1] + '</button>';
     }).join('');
+    var opts = [['mlb', 'メジャー志向を多めに'], ['roots', 'ハーフ・クォーターを多めに']].map(function (x) {
+      return '<button type="button" class="chip" data-opt="' + x[0] + '" aria-pressed="' + !!S.set[x[0]] + '">' + x[1] + '</button>';
+    }).join('');
     $('make').innerHTML =
       '<form class="gen" id="gen">' +
       '<div class="row2"><label class="fld"><span>ドラフトの年</span><input class="inp num" id="f-year" type="number" inputmode="numeric" min="2000" max="2199" value="' + S.set.year + '"></label>' +
@@ -105,6 +128,7 @@
       '<button type="button" data-act="inc" aria-label="1人増やす">＋</button></div></div></div>' +
       '<fieldset class="fld"><legend>区分（選んだ中から、実際のドラフトに近い割合で出ます）</legend><div class="chips">' + cats + '</div></fieldset>' +
       '<fieldset class="fld"><legend>守備</legend><div class="chips">' + kinds + '</div></fieldset>' +
+      '<fieldset class="fld"><legend>こだわり（押さなくても、ときどき出ます）</legend><div class="chips">' + opts + '</div></fieldset>' +
       '<button class="go" type="submit">候補を生成する</button>' +
       '<button type="button" class="btn-text" data-act="resetset">条件を最初に戻す</button></form><div id="results"></div>';
     renderResults();
@@ -129,7 +153,7 @@
   function doGenerate() {
     readForm();
     if (!S.set.cats.length) { toast('区分を1つ以上選んでください'); return; }
-    S.batch = G.generate({ count: S.set.count, year: S.set.year, cats: S.set.cats, kind: S.set.kind === 'any' ? undefined : S.set.kind });
+    S.batch = G.generate({ count: S.set.count, year: S.set.year, cats: S.set.cats, kind: S.set.kind === 'any' ? undefined : S.set.kind, mlb: !!S.set.mlb, roots: !!S.set.roots });
     store(KEY.batch, S.batch);
     renderResults();
     var h = $('res-h'); if (h && h.scrollIntoView) h.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -145,7 +169,7 @@
       return;
     }
     var years = {}, built = false;
-    S.recs.forEach(function (r) { if (!r.story || r.story.v !== ST.VERSION) { r.story = ST.build(r.c, 0); built = true; } });
+    S.recs.forEach(function (r) { if (!r.story || r.story.v !== 2) { r.story = { v: 2, salt: (r.story && r.story.salt) || 0 }; built = true; } });
     if (built) store(KEY.rec, S.recs);
     S.recs.forEach(function (r) { (years[r.year] = years[r.year] || []).push(r); });
     var ys = Object.keys(years).map(Number).sort(function (a, b) { return b - a; });
@@ -163,7 +187,7 @@
           '<span class="n">' + esc(fullName(c)) + '</span><span class="st num"><small>★</small>' + c.star + '</span>' +
           '<span class="d">「' + esc(c.nick) + '」　' + esc(c.catLabel) + '・' + esc(posText(c)) + '　' + esc(c.team) + '</span>' +
           (r.memo ? '<span class="m">' + esc(r.memo) + '</span>' : '') + '</button>' +
-          '<button type="button" class="rec-story" data-act="openstory" data-id="' + r.id + '"><b>ストーリー</b><span>' + esc(r.story.lead) + '</span></button></li>';
+          '<button type="button" class="rec-story" data-act="openstory" data-id="' + r.id + '"><b>ストーリー</b><span>' + esc(ST.lead(r.c, memoOf(r), r.story.salt)) + '</span></button></li>';
       }).join('') + '</ul>';
     });
     el.innerHTML = html + toolsHtml();
@@ -200,10 +224,15 @@
       '<ul class="lv"><li><b class="num">★300以上</b><strong>即戦力</strong><span>実在選手でいうと 立石正広 ★309、竹丸和幸 ★303</span></li>' +
       '<li><b class="num">★350以上</b><strong>10年に一度の逸材</strong><span>実在選手でいうと 近本光司 ★368、柳田悠岐 ★355</span></li>' +
       '<li><b class="num">★400以上</b><strong>〇〇の怪物</strong><span>実在選手でいうと 佐藤輝明 ★448、才木浩人 ★443。異名が「浪速の怪物」のようになります</span></li></ul>' +
-      '<h2>区分ごとの出やすさ</h2><p class="lead">高い能力の出る確率は、高校・大学・社会人・独立リーグで変えています。1人作るごとの確率です。</p>' +
+      '<h2>区分ごとの出やすさ</h2><p class="lead">高い能力の出る確率は、高校・大学・社会人・独立リーグ・海外で変えています。1人作るごとの確率です。</p>' +
       '<ul class="odds">' + odds + '</ul>' +
       '<p class="note">高校生はほとんどが素材型ですが、怪物はいちばん高校から出やすくしています。大学と社会人は即戦力が多く、独立リーグは全体に低めです。' +
-      '区分をぜんぶ選んだときの割合は、高校33・大学42・社会人20・独立リーグ5です。</p>' +
+      '区分をぜんぶ選んだときの割合は、高校33・大学42・社会人20・独立リーグ5・海外3です。</p>' +
+      '<h2>海外組・メジャー志向・ルーツ</h2>' +
+      '<ul class="lv"><li><b>海外</b><strong>海を渡った日本人</strong><span>アメリカの高校・短大・大学、マイナーリーグ、独立リーグから日本のドラフトを待つ選手です。学校と球団は実在、選手は架空です</span></li>' +
+      '<li><b>メジャー志向</b><strong>2段階</strong><span>「メジャー志向」は将来の挑戦を公言、「メジャーも注目」はメジャー球団も獲得に動く選手。★が高いほど出やすく、ストーリーでは海を渡ることがあります</span></li>' +
+      '<li><b>ルーツ</b><strong>ハーフ・クォーター</strong><span>国内の候補のおよそ7%、海外組のおよそ3割。名前・家族・ストーリーに出ます。能力の出方は変えていません</span></li></ul>' +
+      '<p class="note">アメリカの大学にいる日本人選手は、メジャーのドラフト対象になる前の年から日本のドラフトで指名できます。2025年にはスタンフォード大の佐々木麟太郎がソフトバンクから1位指名を受けました（<a href="https://www.nippon.com/ja/in-depth/d01270/" target="_blank" rel="noopener">nippon.com の記事</a>）。</p>' +
       '<h2>もとにした実際の★</h2><p class="lead">プロスピ2026に入っている2026年の新人（2025年ドラフト指名選手）の★に合わせて、出方を決めています。</p>' +
       '<h3 class="yr">大学<small>上位指名はおよそ200〜300</small></h3><ul class="refs">' + refList('univ', 8) + '</ul>' +
       '<h3 class="yr">社会人<small>およそ210〜300</small></h3><ul class="refs">' + refList('corp', 6) + '</ul>' +
@@ -256,6 +285,8 @@
       '<dt>区分</dt><dd>' + esc(c.catLabel) + '（' + esc(c.grade) + '・' + c.age + '歳' + (c.route ? '・' + esc(c.route) : '') + '）</dd>' +
       '<dt>生年月日</dt><dd class="num">' + b.y + '年' + b.m + '月' + b.d + '日</dd>' +
       '<dt>出身</dt><dd>' + esc(prefFull(c.home)) + '</dd>' +
+      (c.roots ? '<dt>ルーツ</dt><dd>' + esc(c.roots.label) + '</dd>' : '') +
+      (c.mlb ? '<dt>将来の希望</dt><dd>' + (c.mlb === 2 ? 'メジャー志向（メジャー球団も獲得に動く）' : 'メジャー志向（将来の挑戦を公言）') + '</dd>' : '') +
       '<dt>体格・投打</dt><dd class="num">' + c.h + 'cm ' + c.w + 'kg　' + c.throws + '投' + c.bats + '打</dd>' +
       '<dt>タイプ</dt><dd>' + (c.isP ? esc(c.archeLabel) + 'の' + c.throws + '腕（' + esc(c.form) + '）' : esc(c.archeLabel)) + '</dd>' +
       '<dt>所属</dt><dd>' + esc(c.team) + (c.teamLg ? '（' + esc(c.teamLg) + '）' : '') + '</dd>' +
@@ -297,16 +328,37 @@
       (r ? '<button type="button" class="btn-warn" data-act="unadopt" data-id="' + c.id + '">採用を取り消す</button>' : '') + '</div>';
     return h;
   }
+  /* 長い段落は、スマホで読みやすいように2〜3文ごとに分ける（「」の中では切らない） */
+  function chunks(p, max) {
+    var out = [], cur = '', depth = 0, sen = '';
+    for (var i = 0; i < p.length; i++) {
+      var ch = p.charAt(i); sen += ch;
+      if (ch === '「') depth++; else if (ch === '」') depth = Math.max(0, depth - 1);
+      if (ch === '。' && depth === 0) { if (cur && (cur + sen).length > max) { out.push(cur); cur = sen; } else cur += sen; sen = ''; }
+    }
+    cur += sen; if (cur) out.push(cur);
+    return out;
+  }
   function storyHtml(c, r) {
-    var st = ensureStory(r), chs = ST.chapters(c, r, st);
-    var h = '<div class="sec story"><p class="hook">' + esc(st.lead) + '</p><h2>人物像</h2><dl class="dl">' +
-      st.persona.map(function (x) { return '<dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd>'; }).join('') + '</dl>';
+    var st = ensureStory(r), chs = st.chapters, imagSeen = false;
+    var h = '<div class="sec story"><p class="hook">' + esc(st.lead) + '</p>';
+    if (st.blank) h += '<p class="note lead-note">入団メモの' + (st.blank.team && st.blank.rank ? '球団と順位' : st.blank.team ? '球団' : '順位') + 'がまだ空なので、ドラフトから先は仮に「' +
+      esc([st.blank.team || teamOf(r), st.blank.rank || r.rank].filter(Boolean).join(' ')) + '」として書いています。メモを入れると、その内容に書き変わります。</p>';
+    h += '<nav class="toc" aria-label="もくじ">' + chs.map(function (ch, i) { return '<button type="button" data-act="jump" data-to="ch' + i + '">' + esc(ch.t) + '</button>'; }).join('') +
+      '<button type="button" data-act="jump" data-to="ch-v">まわりの声</button><button type="button" data-act="jump" data-to="ch-y">年表</button></nav>';
     chs.forEach(function (ch, i) {
-      h += '<h2>' + esc(ch.t) + '<small class="num">' + esc(ch.s) + '</small></h2>';
-      if (i === chs.length - 1) h += '<p class="note lead-note">ここから先は想像です。実際の歩みは、ペナントの結果を入団メモに残してください。</p>';
-      h += ch.p.map(function (p) { return '<p>' + esc(p) + '</p>'; }).join('');
-      if (ch.pending) h += '<p class="note lead-note">入団メモに球団と順位を書くと、ここに指名の場面が入ります。</p>';
+      h += '<section id="ch' + i + '"><h2>' + esc(ch.t) + '<small class="num">' + esc(ch.s) + (ch.sub ? '　' + esc(ch.sub) : '') + '</small></h2>';
+      if (ch.imag && !imagSeen) { imagSeen = true; h += '<p class="note lead-note">ここから先は想像です。実際の歩みは、ペナントの結果を入団メモに残してください。</p>'; }
+      ch.secs.forEach(function (sec) {
+        if (sec.h) h += '<h3 class="sh">' + esc(sec.h) + '</h3>';
+        if (sec.st) h += '<p class="stl num">' + esc(sec.st) + '</p>';
+        sec.p.forEach(function (p) { h += chunks(p, 150).map(function (q) { return '<p>' + esc(q) + '</p>'; }).join(''); });
+      });
+      h += '</section>';
     });
+    h += '<section id="ch-v"><h2>まわりの声</h2>' + st.voices.map(function (v) { return '<p class="voice">' + esc(v) + '</p>'; }).join('') + '</section>';
+    if (st.total) h += '<section><h2>通算成績<small>想像</small></h2><p class="stl num">' + esc(st.total) + '</p></section>';
+    h += '<section id="ch-y"><h2>年表</h2><ol class="chrono">' + st.chrono.map(function (x) { return '<li><b class="num">' + x[0] + '</b><span>' + esc(x[1]) + '</span></li>'; }).join('') + '</ol></section>';
     return h + '</div><div class="foot"><button type="button" class="btn-line" data-act="copystory" data-id="' + c.id + '">ストーリーを文字でコピーする</button>' +
       '<button type="button" class="btn-line" data-act="restory" data-id="' + c.id + '">ストーリーを作り直す</button></div>';
   }
@@ -331,7 +383,7 @@
   /* ---------- 採用と記録 ---------- */
   function adopt(id) {
     var c = candOf(id); if (!c || recOf(id)) return;
-    S.recs.push({ id: c.id, c: c, year: c.year, team: '', teamOther: '', rank: '', memo: '', at: Date.now(), story: ST.build(c, 0) });
+    S.recs.push({ id: c.id, c: c, year: c.year, team: '', teamOther: '', rank: '', memo: '', at: Date.now(), story: { v: 2, salt: 0 } });
     if (!store(KEY.rec, S.recs)) { S.recs.pop(); return; }
     $('cnt').textContent = S.recs.length;
     renderResults();
@@ -388,7 +440,7 @@
   }
   function reStory(id) {
     var r = recOf(id); if (!r) return;
-    var before = snap(); r.story = ST.build(r.c, ((r.story && r.story.salt) || 0) + 1);
+    var before = snap(); r.story = { v: 2, salt: ((r.story && r.story.salt) || 0) + 1 };
     store(KEY.rec, S.recs); openSheet(id, false);
     offerUndo('ストーリーを作り直しました', before);
   }
@@ -410,7 +462,7 @@
     var a = c.ab, L = [];
     L.push('【' + (r ? r.year : c.year) + '年ドラフト候補】' + fullName(c) + '（' + c.name.seiK + ' ' + c.name.meiK + '）「' + c.nick + '」');
     L.push('★' + c.star + '（' + c.tier.label + '） ' + c.catLabel + '・' + posText(c) + ' ' + c.throws + '投' + c.bats + '打 ' + c.h + 'cm' + c.w + 'kg ' + c.age + '歳 ' + prefFull(c.home) + '出身');
-    L.push('所属: ' + c.team + (c.teamLg ? '（' + c.teamLg + '）' : ''));
+    L.push('所属: ' + c.team + (c.teamLg ? '（' + c.teamLg + '）' : '') + (extraTags(c).length ? ' ／ ' + extraTags(c).join('・') : '') + (c.roots ? '（' + c.roots.label + '）' : ''));
     L.push('球歴: ' + c.career.map(function (s) { return s.name; }).join(' → '));
     var rk = function (n, v) { return n + G.rank(v) + v; };
     if (c.isP) {
@@ -481,7 +533,7 @@
     window.scrollTo(0, 0);
   }
   document.addEventListener('click', function (e) {
-    var el = e.target.closest ? e.target.closest('[data-tab],[data-act],[data-cat],[data-kind],[data-view]') : null; if (!el) return;
+    var el = e.target.closest ? e.target.closest('[data-tab],[data-act],[data-cat],[data-kind],[data-view],[data-opt]') : null; if (!el) return;
     var d = el.dataset;
     if (d.tab) { setTab(d.tab); return; }
     if (d.view) { S.view = d.view; if (S.open) openSheet(S.open, false); return; }
@@ -490,6 +542,7 @@
       S.set.cats = G.CAT_KEYS.filter(function (k) { return S.set.cats.indexOf(k) >= 0; });
       el.setAttribute('aria-pressed', String(i < 0)); store(KEY.set, S.set); return;
     }
+    if (d.opt) { S.set[d.opt] = !S.set[d.opt]; el.setAttribute('aria-pressed', String(!!S.set[d.opt])); store(KEY.set, S.set); return; }
     if (d.kind) {
       S.set.kind = d.kind;
       Array.prototype.forEach.call(document.querySelectorAll('[data-kind]'), function (b) { b.setAttribute('aria-pressed', String(b.dataset.kind === d.kind)); });
@@ -514,7 +567,8 @@
       case 'resetall': resetAll(); break;
       case 'clearmemo': clearMemo(); break;
       case 'restory': reStory(d.id); break;
-      case 'copystory': var rr = recOf(d.id); if (rr) copyText(ST.toText(rr.c, rr, ensureStory(rr)), 'ストーリーをコピーしました'); break;
+      case 'jump': var tg = $(d.to); if (tg && tg.scrollIntoView) tg.scrollIntoView({ behavior: 'smooth', block: 'start' }); break;
+      case 'copystory': var rr = recOf(d.id); if (rr) { ensureStory(rr); copyText(ST.toText(rr.c, memoOf(rr), rr.story.salt), 'ストーリーをコピーしました'); } break;
       case 'import': $('file').value = ''; $('file').click(); break;
     }
   });

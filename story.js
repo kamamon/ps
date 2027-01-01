@@ -1,513 +1,473 @@
-/* ドラフト候補メーカー: 採用した選手の人生ストーリー
-   球歴・年齢ごとの成績・成長のしかたをもとに、生い立ちから引退後までを文章にする。
-   ドラフトの場面は入団メモ（球団・順位・年）に合わせて毎回組み立てる。 */
+/* ドラフト候補メーカー: 採用した選手の人生ストーリー（第2版）
+   球歴・年齢ごとの成績・成長のしかたをもとに、生い立ちから引退後までを長い文章にする。
+   言い回しは story-b1.js〜story-b6.js に入っている。同じ選手・同じ番号なら、いつも同じ文章になる。
+   ドラフト以降は入団メモ（球団・順位・年）に合わせて組み立てる。プロ入り後はすべて想像。 */
 (function (root, factory) {
-  if (typeof module === 'object' && module.exports) module.exports = factory(require('./data.js'));
-  else root.DraftStory = factory(root.DRAFT_DATA);
-})(typeof self !== 'undefined' ? self : this, function (D) {
+  if (typeof module === 'object' && module.exports) {
+    var B = {};
+    ['1', '2', '3', '4', '5', '6', '7', '8'].forEach(function (n) { Object.assign(B, require('./story-b' + n + '.js')); });
+    module.exports = factory(require('./data2.js'), B);
+  } else root.DraftStory = factory(root.DRAFT_DATA, root.STORY_BANK || {});
+})(typeof self !== 'undefined' ? self : this, function (D, BANK) {
   'use strict';
 
-  var R = Math.random;
+  /* 見出しの最後が「+」のものは、同じ名前の見出しに足す */
+  Object.keys(BANK).forEach(function (k) { if (/\+$/.test(k)) { var b = k.slice(0, -1); BANK[b] = (BANK[b] || []).concat(BANK[k]); delete BANK[k]; } });
+
+  /* ---------- 乱数（選手と番号から決まる） ---------- */
   function hash(s) { var h = 2166136261; for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
-  function seeded(a) {
-    return function () {
-      a |= 0; a = a + 0x6D2B79F5 | 0;
-      var t = Math.imul(a ^ a >>> 15, 1 | a);
-      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
-      return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  function Rng(seed) {
+    var a = hash(seed) || 1;
+    var r = function () { a |= 0; a = a + 0x6D2B79F5 | 0; var t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+    var o = {
+      r: r,
+      ri: function (x, y) { return x + Math.floor(r() * (y - x + 1)); },
+      rf: function (x, y) { return x + r() * (y - x); },
+      pick: function (arr) { return arr[Math.floor(r() * arr.length)]; },
+      chance: function (p) { return r() < p; },
+      gauss: function () { var u = 0, v = 0; while (u === 0) u = r(); while (v === 0) v = r(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); },
+      wkey: function (obj) { var ks = Object.keys(obj), t = 0, i; for (i = 0; i < ks.length; i++) t += obj[ks[i]]; var x = r() * t; for (i = 0; i < ks.length; i++) { x -= obj[ks[i]]; if (x <= 0) return ks[i]; } return ks[ks.length - 1]; }
     };
+    return o;
   }
-  var ri = function (a, b) { return a + Math.floor(R() * (b - a + 1)); };
-  var pick = function (arr) { return arr[Math.floor(R() * arr.length)]; };
-  var chance = function (p) { return R() < p; };
-  function wpick(items, wf) {
-    var tot = 0, ws = [], i;
-    for (i = 0; i < items.length; i++) { var w = Math.max(0, wf(items[i], i)); ws.push(w); tot += w; }
-    var r = R() * tot;
-    for (i = 0; i < items.length; i++) { r -= ws[i]; if (r <= 0) return items[i]; }
-    return items[items.length - 1];
-  }
-  function prefFull(p) { return p === '北海道' ? p : p === '東京' ? '東京都' : (p === '大阪' || p === '京都') ? p + '府' : p + '県'; }
-  function regionOf(pref) { for (var i = 0; i < D.PREFS.length; i++) if (D.PREFS[i].n === pref) return D.PREFS[i].r; return '関東'; }
+  var clamp = function (v, a, b) { return Math.max(a, Math.min(b, v)); };
 
-  /* 成績の行を数字に戻す */
+  /* ---------- 文を作る ---------- */
+  function fill(t, ctx, rg) {
+    var re = /\{([^{}]*)\}/, m, guard = 0;
+    while ((m = re.exec(t)) && guard++ < 300) {
+      var b = m[1], rep;
+      if (b.charAt(0) === '#') { var ab = b.slice(1).split('-'); rep = String(rg.ri(+ab[0], +ab[1])); }
+      else if (b.indexOf('|') >= 0) {
+        /* 「P:」「F:」で始まる選択肢は、投手・野手のどちらかだけで使う */
+        var alts = b.split('|').filter(function (z) { return !/^[PF]:/.test(z) || z.charAt(0) === ctx.role; });
+        rep = alts.length ? rg.pick(alts).replace(/^[PF]:/, '') : '';
+      } else if (/^[PF]:/.test(b)) rep = b.charAt(0) === ctx.role ? b.slice(2) : '';
+      else if (b in ctx) rep = String(ctx[b]);
+      else rep = b;
+      t = t.slice(0, m.index) + rep + t.slice(m.index + m[0].length);
+    }
+    return t;
+  }
+  function Teller(ctx) {
+    var used = {}, miss = {};
+    var say = function (rg, key, extra) {
+      var arr = BANK[key];
+      if (!arr || !arr.length) { miss[key] = 1; return ''; }
+      var u = used[key] || (used[key] = []);
+      if (u.length >= arr.length) u.length = 0;
+      var free = [], i; for (i = 0; i < arr.length; i++) if (u.indexOf(i) < 0) free.push(i);
+      var k = rg.pick(free); u.push(k);
+      var cx = ctx;
+      if (extra) { cx = Object.create(ctx); for (var e in extra) cx[e] = extra[e]; }
+      return fill(arr[k], cx, rg);
+    };
+    say.miss = miss;
+    return say;
+  }
+  /* ---------- 成績の行を読む ---------- */
   function parseLine(line) {
-    var m;
-    if ((m = /(\d+)試合 (\d+)勝(\d+)敗(?: (\d+)セーブ)? 防御率([\d.]+) (\d+)回(?:\d\/3)? (\d+)奪三振 最速(\d+)km\/h/.exec(line)))
-      return { p: 1, g: +m[1], w: +m[2], l: +m[3], sv: +(m[4] || 0), era: m[5], ip: +m[6], so: +m[7], v: +m[8] };
-    if ((m = /(\d+)試合 打率([\d.]+) (\d+)本塁打 (\d+)打点 (\d+)盗塁/.exec(line)))
-      return { b: 1, g: +m[1], avg: m[2], hr: +m[3], rbi: +m[4], sb: +m[5] };
-    if ((m = /最速(\d+)km\/h/.exec(line))) return { jr: 1, v: +m[1], chujiku: /中軸/.test(line) };
-    if ((m = /(.+)で(\d)番を打つ/.exec(line))) return { jr: 1, pos: m[1], order: +m[2] };
-    return { none: 1 };
+    var m, o = { none: true };
+    if ((m = /^(\d+)試合 (\d+)勝(\d+)敗(?: (\d+)セーブ)? 防御率([\d.]+) (\d+)回(?:(\d)\/3)? (\d+)奪三振 最速(\d+)km\/h/.exec(line))) {
+      return { p: true, g: +m[1], w: +m[2], l: +m[3], sv: +(m[4] || 0), era: +m[5], eraS: m[5], ip: m[6] + '回' + (m[7] ? m[7] + '/3' : ''), so: +m[8], v: +m[9] };
+    }
+    if ((m = /^(\d+)試合 打率(\.\d+|1\.000) (\d+)本塁打 (\d+)打点 (\d+)盗塁/.exec(line))) {
+      return { f: true, g: +m[1], avg: +m[2], avgS: m[2], hr: +m[3], rbi: +m[4], sb: +m[5] };
+    }
+    if ((m = /最速(\d+)km\/h/.exec(line))) { o.v = +m[1]; o.chujiku = /中軸/.test(line); }
+    if ((m = /^(.+)で(\d)番を打つ/.exec(line))) { o.posJr = m[1]; o.order = m[2]; }
+    return o;
   }
-  function yrOf(lab) { var m = /(\d+)/.exec(lab); return m ? +m[1] : 0; }
-  function typeOf(lab) { return /^中/.test(lab) ? 'jr' : /^高/.test(lab) ? 'hs' : /^大/.test(lab) ? 'univ' : /^社会人/.test(lab) ? 'corp' : 'indy'; }
-  function isStrongHS(stage) {
-    var list = D.HS[stage.pref] || [], raw = list.indexOf(stage.name) >= 0 ? stage.name : stage.name.replace(/高$/, ''), i = list.indexOf(raw);
-    if (i >= 0 && i < 3) return true;
-    return D.HS_STAR.some(function (s) { return s[0] === raw && s[1] === stage.pref; });
+  function pline(L) { return L.g + '試合に登板して' + L.w + '勝' + L.l + '敗' + (L.sv ? '、' + L.sv + 'セーブ' : '') + '、防御率' + L.eraS + '、' + L.so + '奪三振'; }
+  function bline(L) { return L.g + '試合で打率' + L.avgS + (L.hr ? '、' + L.hr + '本塁打' : '') + '、' + L.rbi + '打点' + (L.sb >= 2 ? '、' + L.sb + '盗塁' : ''); }
+  function toneOf(L, k) {
+    if (L.p) return L.era <= (k === 'hs' ? 1.6 : 2.1) ? 'good' : L.era >= 3.9 ? 'bad' : 'mid';
+    if (L.f) { var hi = k === 'hs' ? 0.4 : 0.33, lo = k === 'hs' ? 0.28 : 0.225; return L.avg >= hi ? 'good' : L.avg <= lo ? 'bad' : 'mid'; }
+    return 'mid';
   }
-  var JR_TEAM = {
-    '北海道': ['北海道日本ハムファイターズジュニア'], '東北': ['東北楽天ゴールデンイーグルスジュニア'], '東海': ['中日ドラゴンズジュニア'],
-    '近畿': ['阪神タイガースジュニア', 'オリックス・バファローズジュニア'], '中国': ['広島東洋カープジュニア'], '九州': ['福岡ソフトバンクホークスジュニア']
+  /* 出来事を「〜した」の形にする */
+  function clauseOf(t) {
+    if (/選ばれる$/.test(t)) return t.replace(/選ばれる$/, '選ばれた');
+    if (/選出$/.test(t)) return t + 'された';
+    if (/(出場|参加|昇格|貢献|アピール|プレー|進出|優勝|敗退|離脱|ベンチ入り)$/.test(t)) return t + 'した';
+    if (/誘い$/.test(t)) return t + 'を受けた';
+    if (/準優勝$/.test(t)) return t + 'を果たした';
+    if (/ベスト\d$/.test(t)) return t + 'まで勝ち進んだ';
+    if (/自由契約$/.test(t)) return t + 'となった';
+    if (/届かず$/.test(t)) return t.replace(/届かず$/, '届かなかった');
+    if (/背番号1$/.test(t)) return t + 'を背負った';
+    if (/レギュラー$/.test(t)) return t + 'をつかんだ';
+    if (/若獅子賞$/.test(t)) return t + 'を受賞した';
+    if (/(新人賞|週間MVP|日本代表)$/.test(t)) return t + 'に選ばれた';
+    if (/2年目$/.test(t)) return t + 'を過ごした';
+    return t + 'に輝いた';
+  }
+  var TITLE_RE = /^(最優秀防御率|リーグ最多勝|ベストナイン|首位打者|リーグ最多本塁打|リーグ最多奪三振|最多勝|最多セーブ|本塁打王|盗塁王)$/;
+
+  /* ---------- 球歴を整理する ---------- */
+  function kindOfStage(s) { return s.k || ({ '中学': 'jr', '高校': 'hs', '大学': 'univ', '社会人': 'corp', '独立リーグ': 'indy', 'ファーム球団': 'indy' }[s.label] || 'indy'); }
+  function kindOfRow(r) { return r.k || (/^中/.test(r.lab) ? 'jr' : /^高/.test(r.lab) ? 'hs' : /^大/.test(r.lab) ? 'univ' : /^社会人/.test(r.lab) ? 'corp' : 'indy'); }
+  function stagesOf(c) {
+    var st = c.career.map(function (s) { return { k: kindOfStage(s), name: s.name, pref: s.pref, lg: s.lg || '', note: s.note || '', label: s.label, rows: [] }; });
+    var i = 0;
+    c.timeline.forEach(function (r) {
+      var k = kindOfRow(r);
+      while (i < st.length - 1 && !(st[i].name === r.team && st[i].k === k)) { if (st[i].rows.length || st[i].name !== r.team) i++; else break; }
+      st[i].rows.push(r);
+    });
+    return st;
+  }
+  function isStrongHS(name, pref) {
+    var n = name.replace(/高$/, '');
+    if ((D.HS_STAR || []).some(function (x) { return x[0] === n; })) return true;
+    return ((D.HS || {})[pref] || []).slice(0, 3).indexOf(n) >= 0;
+  }
+  var JRT = {
+    '北海道': ['北海道日本ハムファイターズジュニア'], '東北': ['東北楽天ゴールデンイーグルスジュニア'],
+    '関東': ['読売ジャイアンツジュニア', '東京ヤクルトスワローズジュニア', '横浜DeNAベイスターズジュニア', '埼玉西武ライオンズジュニア', '千葉ロッテマリーンズジュニア'],
+    '北信越': ['読売ジャイアンツジュニア', '中日ドラゴンズジュニア', '東京ヤクルトスワローズジュニア'], '東海': ['中日ドラゴンズジュニア'],
+    '近畿': ['阪神タイガースジュニア', 'オリックス・バファローズジュニア'], '中国': ['広島東洋カープジュニア'],
+    '四国': ['阪神タイガースジュニア', '広島東洋カープジュニア', 'オリックス・バファローズジュニア'], '九州': ['福岡ソフトバンクホークスジュニア']
   };
-  var JR_KANTO = { '東京': ['読売ジャイアンツジュニア', '東京ヤクルトスワローズジュニア'], '神奈川': ['横浜DeNAベイスターズジュニア'], '千葉': ['千葉ロッテマリーンズジュニア'], '埼玉': ['埼玉西武ライオンズジュニア'] };
-  function npbJr(pref) {
-    var r = regionOf(pref);
-    if (r === '関東') return pick(JR_KANTO[pref] || ['読売ジャイアンツジュニア', '東京ヤクルトスワローズジュニア', '埼玉西武ライオンズジュニア', '千葉ロッテマリーンズジュニア']);
-    return JR_TEAM[r] ? pick(JR_TEAM[r]) : '';
+  var DADS = '誠 浩二 健一 和也 直樹 秀樹 隆 剛 学 雅之 達也 修 哲也 康弘 正人 浩 智之 大介 英樹 洋平'.split(' ');
+  var MOMS = '美香 由美 恵子 智子 裕子 真由美 直美 久美子 陽子 明美 香織 千春 幸恵 典子 麻衣 瞳 理恵 綾子 美穂 和美'.split(' ');
+  var FNAME = {
+    en: ['マイケル デビッド ジェームズ ロバート ポール マーク スティーブン ダニエル', 'サラ エミリー ジェニファー リサ メアリー グレース アンナ'],
+    af: ['エマニュエル サミュエル クワメ チディ オルミデ ジョセフ マイケル', 'グレース ブレッシング アマ エスター メアリー ジョイ'],
+    es: ['カルロス ホセ アントニオ ルイス ペドロ マヌエル リカルド', 'マリア アナ カルメン ルシア ロサ パトリシア'],
+    fr: ['ママドゥ イブラヒム ムサ ジャン ピエール セク', 'ファトゥ アミナタ マリー ソフィー アイシャ'],
+    ph: ['ホセ ラモン エドガー マリオ', 'マリア グレース ジョイ ローズ マリセル'],
+    me: ['アリ レザ ハッサン オマール メフメト ラジ サンジャイ', 'ファティマ レイラ ザーラ プリヤ アイシェ ナディア'],
+    eu: ['トーマス マルコ アンドレイ ペーター セルゲイ', 'アンナ エレーナ ソフィア ナターリヤ ユリア'],
+    ko: ['ソンミン ジフン ヨンス', 'ミヨン ジヘ スジン ヘジン ウンジュ'], zh: ['ウェイ ジェン ハオ', 'メイリン リーファ シュウラン ユーチン'],
+    as: ['ソムチャイ ミン アグス ブディ', 'ノイ フオン ラン シティ デウィ']
+  };
+  function fnameKey(r) {
+    if (/ナイジェリア|ガーナ|ジャマイカ|ケニア/.test(r.country)) return 'af';
+    return { '英語': 'en', 'スペイン語': 'es', 'ポルトガル語': 'es', 'フランス語': 'fr', 'タガログ語': 'ph', '韓国語': 'ko', '中国語': 'zh', 'タイ語': 'as', 'ベトナム語': 'as', 'インドネシア語': 'as', 'ドイツ語': 'eu', 'イタリア語': 'eu', 'ロシア語': 'eu' }[r.lang] || 'me';
   }
-  function otherName(c) {
-    for (var i = 0; i < 30; i++) {
-      var s = pick(D.SURNAMES), g = pick(D.GIVEN);
-      if (s[0] === c.name.sei || g[0] === c.name.mei || D.BLOCK.indexOf(s[0] + g[0]) >= 0) continue;
-      return s[0] + g[0];
+  var DADJOB = '会社員 トラックの運転手 市役所の職員 工場勤務 大工 消防士 高校の教員 農家 料理人 電気工事の職人 営業マン 漁師 鉄道会社の社員 自動車整備士 銀行員 警察官'.split(' ');
+  var DADJOB_F = '英会話の講師 貿易会社の社員 工場勤務 料理人 エンジニア 飲食店の経営者 自動車関連の会社員 大学の研究者'.split(' ');
+  var MOMJOB = '看護師 パート勤務 保育士 事務員 介護職員 美容師 スーパーの店員 小学校の教員 専業主婦 栄養士 薬局勤務'.split(' ');
+  var surname = function (rg, not) { for (var i = 0; i < 20; i++) { var s = rg.pick(D.SURNAMES)[0]; if ((not || []).indexOf(s) < 0) return s; } return '高木'; };
+
+  /* ---------- 選手ごとの決まりごと ---------- */
+  function baseCtx(c, salt, Y, st) {
+    var rg = Rng(c.id + '|' + salt + '|base'), x = {}, P = c.isP, dy = Y - c.year;
+    var ro = c.roots || null, last = st[st.length - 1], hsSt = st.filter(function (s) { return s.k === 'hs' || s.k === 'ohs'; })[0] || st[1] || st[0];
+    x.sei = c.name.sei; x.mei = c.name.mei; x.home = c.home; x.A = c.age; x.dy = Y;
+    x.by = c.birth.y + dy; x.bm = c.birth.m; x.bd = c.birth.d; x.h = c.h;
+    x.role = P ? 'P' : 'F';
+    x.tool = P ? 'グラブ' : 'バット'; x.mound = P ? 'マウンド' : '打席'; x.act = P ? '投げる' : '打つ'; x.actN = P ? '投球' : '打撃';
+    x.foe = P ? '打者' : '投手'; x.moundAct = P ? '登板' : '打席'; x.better = P ? '自分より速い球を投げる' : '自分より遠くへ飛ばす';
+    x.drill = P ? '投球練習' : '打撃練習'; x.pos = c.posLabel; x.posL = c.posLabel; x.posW = P ? '投手' : '野手';
+    x.weapon = P ? c.pitches[0].n : '長打';
+    x.me = P ? '最速' + c.ab.velo + 'km/hの' + c.throws + '腕' : c.throws + '投' + c.bats + '打の' + c.posLabel;
+    x.last = c.team; x.nick = c.nick || ''; x.proj = c.proj || '';
+    x.place = rg.pick({ hs: ['学校の会議室', '学校の視聴覚室', '野球部の寮の食堂'], univ: ['大学の会見場', '野球部の合宿所', '大学の講堂'], corp: ['会社の会議室', '野球部のクラブハウス'], indy: ['球団事務所', '球場の会議室'], ovs: ['実家のリビング', '実家の居間'] }[c.cat] || ['寮の食堂']);
+    /* 家族 */
+    var fk = ro ? fnameKey(ro) : '';
+    x.dad = rg.pick(DADS); x.mom = rg.pick(MOMS);
+    if (ro && ro.deg === 'half') { if (ro.who === '父') x.dad = rg.pick(FNAME[fk][0].split(' ')); else x.mom = rg.pick(FNAME[fk][1].split(' ')); }
+    x.dadJob = rg.pick(ro && ro.who === '父' ? DADJOB_F : DADJOB); x.momJob = rg.pick(MOMJOB);
+    x.fam = rg.wkey({ bro: 22, bro2: 6, sis: 14, lilbro: 14, lilsis: 12, mid: 8, only: 14, big: 8 });
+    x.olderBro = /^(bro|bro2|mid)$/.test(x.fam);
+    x.sibName = rg.pick(D.GIVEN)[0]; x.sibAge = rg.ri(2, 5);
+    x.hasSib = x.olderBro || x.fam === 'lilbro';
+    x.sibRole = x.fam === 'lilbro' ? '弟' : '兄'; x.sibCall = x.fam === 'lilbro' ? '兄' : '弟';
+    x.par = ro && ro.who === '父' ? rg.wkey({ none: 40, soccer: 25, soft: 10, grand: 25 }) : rg.wkey({ hs: 25, corp: 5, none: 25, soft: 8, coach: 10, soccer: 8, grand: 10 });
+    var tr = { friend: 16, stadium: 14, koshien: 14, glove: 10, tv: 12, school: 10, 'catch': 14 }; if (x.olderBro) tr.bro = 30;
+    x.trig = rg.wkey(tr);
+    var dr = { dad: 45, mom: x.par === 'soft' ? 30 : 8, wall: 20, grand: 8 }; if (x.olderBro) dr.bro = 22;
+    x.drillBy = rg.wkey(dr);
+    x.teamType = rg.pick(['軟式少年野球チーム', 'スポーツ少年団の野球部', '学童野球チーム', '少年野球クラブ', 'リトルリーグのチーム']);
+    x.jrT = rg.pick(JRT[(D.PREFS.filter(function (p) { return p.n === c.home; })[0] || {}).r] || JRT['関東']);
+    var early = c.growth === 'early' || c.star >= 300;
+    x.npb = rg.chance(early ? 0.35 : 0.08) ? 'in' : rg.chance(0.12) ? 'miss' : '';
+    x.essay = c.mlb ? 'mlb' : rg.wkey({ house: 22, koshien: 28, title: 18, home: 14, japan: 10, mlb: 6 });
+    var used = [x.sei];
+    x.buddyS = surname(rg, used); used.push(x.buddyS); x.buddy = '同い年の' + x.buddyS;
+    x.aibouS = surname(rg, used); used.push(x.aibouS); x.aibou = (P ? '捕手の' : 'エースの') + x.aibouS;
+    x.rival = surname(rg, used); used.push(x.rival);
+    ['hsKan', 'univKan', 'corpKan', 'indyKan'].forEach(function (k) { var s = surname(rg, used); used.push(s); x[k] = s + '監督'; });
+    x.kanNow = { hs: x.hsKan, univ: x.univKan, corp: x.corpKan, indy: x.indyKan }[last.k] || (st.some(function (s) { return s.k === 'hs'; }) ? '高校時代の恩師の' + x.hsKan : '父の' + x.dad);
+    x.kan = x.hsKan;
+    /* 学校・チーム */
+    var jr = st[0], r0 = jr.rows[0] ? parseLine(jr.rows[0].line) : {};
+    x.jr = jr.name; x.hs = hsSt.name; x.hsPref = hsSt.pref;
+    x.vJr = r0.v || 125; x.chujiku = r0.chujiku ? 'で中軸' : ''; x.posJr = r0.posJr || c.posLabel; x.order = r0.order || '3';
+    st.forEach(function (s) {
+      if (s.k === 'univ') { x.univ = s.name; x.univLg = s.lg; x.univPref = s.pref; }
+      if (s.k === 'corp') { x.corp = s.name; x.corpPref = s.pref; }
+      if (s.k === 'indy') { x.indy = s.name; x.indyLg = s.lg || '独立リーグ'; }
+      if (/^o(univ|jc|milb|indy)$/.test(s.k) && !x.ovsT) { x.ovsT = s.name; x.ovsPref = s.pref; x.ovsLg = s.lg || ''; }
+    });
+    if (c.ovs) { x.org = c.ovs.org || ''; x.town = c.ovs.town || ''; x.moved = c.ovs.moved || 12; }
+    if (ro) {
+      x.rootC = ro.country; x.rootLang = ro.lang; x.rootFood = ro.food; x.rootTown = ro.town; x.rootWho = ro.who;
     }
-    return '本田岳';
+    x.T = 'プロ球団'; x.rank = ''; x.num = '';
+    return x;
   }
 
-  /* ---------- ストーリーを作る ---------- */
-  function build(c, salt) {
-    salt = salt || 0;
-    R = seeded(hash(c.id + '|' + salt));
-    var P = c.isP, hand = c.throws + '腕', me = P ? hand : c.posLabel, b = c.birth, Y = c.year, A = c.age;
-    var yOf = function (age) { return Y - (A - age); };
-    var rows = c.timeline.map(function (r) { return { age: r.age, lab: r.lab, team: r.team, topic: r.topic || '', t: typeOf(r.lab), yr: yrOf(r.lab), d: parseLine(r.line), hurt: /離脱/.test(r.topic || '') }; });
-    var by = function (t) { return rows.filter(function (r) { return r.t === t; }); };
-    var stageOf = function (re) { for (var i = 0; i < c.career.length; i++) if (re.test(c.career[i].label)) return c.career[i]; return null; };
-    var jr = c.career[0], hs = c.career[1], univ = stageOf(/^大学/), corp = stageOf(/^社会人/), indy = stageOf(/独立|ファーム/);
-    var order = c.career.map(function (s) { return /^大学/.test(s.label) ? 'univ' : /^社会人/.test(s.label) ? 'corp' : /独立|ファーム/.test(s.label) ? 'indy' : /^高校/.test(s.label) ? 'hs' : 'jr'; });
-    var nextOf = function (t) { var i = order.indexOf(t); return i >= 0 && i < order.length - 1 ? order[i + 1] : ''; };
-    var hsStrong = isStrongHS(hs), away = hs.pref !== c.home;
-    var hurtRow = rows.filter(function (r) { return r.hurt; })[0] || null;
-    var last = c.career[c.career.length - 1];
-
-    /* 人物像 */
-    var fam = wpick([
-      { k: 'bro', t: '父、母、兄', s: ri(2, 4) + '歳上の兄がいて、何をするにも兄のあとをついて回る子どもだった。', w: 22 },
-      { k: 'bro', t: '父、母、兄2人', s: '2人の兄がいる末っ子で、遊び相手はいつも年上だった。', w: 8 },
-      { k: 'sis', t: '父、母、姉', s: '姉と2人きょうだいの長男。', w: 14 },
-      { k: 'lil', t: '父、母、弟', s: '弟と2人きょうだいの長男で、小さいころから面倒見がよかった。', w: 14 },
-      { k: 'lil', t: '父、母、妹', s: '妹と2人きょうだいで、妹の前ではいいところを見せたがる兄だった。', w: 12 },
-      { k: 'bro', t: '父、母、兄、妹', s: '兄と妹にはさまれた3人きょうだいの真ん中。', w: 8 },
-      { k: 'only', t: '父、母（一人っ子）', s: '一人っ子で、休みの日は父とのキャッチボールが何よりの楽しみだった。', w: 10 },
-      { k: 'big', t: '祖父母、父、母、姉、弟', s: '祖父母も一緒に暮らす7人家族で、食卓はいつもにぎやかだった。', w: 5 },
-      { k: 'mom', t: '母、弟', s: '母と弟との3人暮らし。母は仕事を終えると、毎日グラウンドまで迎えに来てくれた。', w: 5 }
-    ], function (x) { return x.w; });
-    var par = fam.k === 'mom'
-      ? pick([{ t: '母は元ソフトボール選手', s: '母は元ソフトボール選手で、最初のキャッチボールの相手は母だった。' }, { t: '家族に野球の経験者はいない', s: '家族に野球の経験者はおらず、ルールは母と一緒に覚えた。' }])
-      : wpick([
-        { t: '父は元高校球児', s: '父は元高校球児で、家にはいつも野球中継が流れていた。', w: 28 },
-        { t: '父は社会人野球の経験者', s: '父は社会人野球までプレーした人で、最初のコーチでもあった。', w: 6 },
-        { t: '両親に野球の経験はない', s: '両親に野球の経験はなく、ルールは子どもと一緒に覚えたという。', w: 28 },
-        { t: '母は元ソフトボール選手', s: '母は元ソフトボール選手で、フォームに一番うるさいのは母だった。', w: 8 },
-        { t: '父は少年野球のコーチ', s: '父は地元の少年野球チームでコーチをしていた。', w: 12 },
-        { t: '父はサッカー経験者', s: '父はサッカー経験者で、最初に買ってもらったのはサッカーボールだった。', w: 8 },
-        { t: '祖父が大の野球好き', s: '祖父が大の野球好きで、ひざの上でプロ野球中継を見て育った。', w: 8 }
-      ], function (x) { return x.w; });
-    var grade = wpick([1, 2, 3, 4, 5], function (g) { return [25, 25, 28, 17, 5][g - 1]; });
-    var teamType = wpick(['軟式少年野球チーム', 'ソフトボールのスポーツ少年団', '硬式のリトルリーグ'], function (x, i) { return [70, 15, 15][i]; });
-    var trigs = [
-      { k: 'friend', t: '友だちに誘われた体験練習', s: '友だちに誘われて体験練習に行き、その日のうちに入団を決めた。' },
-      { k: 'stadium', t: '父と見に行ったプロ野球の試合', s: '父に連れられて行ったプロ野球の試合で、スタンドまで届く打球に目を奪われたのがきっかけだった。' },
-      { k: 'koshien', t: 'テレビで見た夏の甲子園', s: 'テレビで見た夏の甲子園に夢中になり、次の週には近所のチームの練習に参加していた。' },
-      { k: 'glove', t: '祖父に買ってもらったグラブ', s: '祖父にグラブを買ってもらった日は、それを枕元に置いて寝たという。' }
-    ];
-    if (fam.k === 'bro') trigs.push({ k: 'bro', t: '兄の練習について行ったこと', s: '兄の練習について行くうちに、気づけば自分もユニホームを着ていた。' }, { k: 'bro', t: '兄の練習について行ったこと', s: '兄の試合を見に行くたび、ベンチの横でバットを振っていた。' });
-    if (fam.k === 'mom') trigs = trigs.filter(function (x) { return x.k !== 'stadium'; });
-    var trig = pick(trigs);
-    var persona = pick(['負けず嫌いで研究熱心', '寡黙な努力家', '明るく、チームのムードメーカー', 'マイペースで物おじしない', 'まじめで責任感が強い', '繊細で完璧主義',
-      'おおらかで、細かいことは気にしない', '頑固で、納得するまでやめない', '人見知りだが、グラウンドでは別人', '冷静で、感情を表に出さない', '人なつっこく、先輩にかわいがられる', '闘志を前面に出す熱血漢']);
-    var idol = P
-      ? (c.throws === '左' ? pick(['今永昇太', '宮城大弥', '菊池雄星', '和田毅', '杉内俊哉']) : pick(['ダルビッシュ有', '山本由伸', '大谷翔平', '田中将大', '千賀滉大', '佐々木朗希', '菅野智之', '藤川球児']))
-      : (c.pos === 'C' ? pick(['甲斐拓也', '古田敦也', '阿部慎之助', '城島健司'])
-        : c.arche === 'slugger' || c.arche === 'powerarm' ? pick(['大谷翔平', '村上宗隆', '岡本和真', '柳田悠岐', '松井秀喜', '鈴木誠也'])
-          : c.arche === 'speed' ? pick(['イチロー', '近本光司', '周東佑京', '赤星憲広'])
-            : c.arche === 'defense' ? pick(['源田壮亮', '菊池涼介', '今宮健太', '宮本慎也']) : pick(['坂本勇人', 'イチロー', '吉田正尚', '山田哲人', '近藤健介', '牧秀悟']));
-    var motto = pick(['一球入魂', '継続は力なり', '凡事徹底', '不撓不屈', '練習は嘘をつかない', '感謝', '日々成長', '雑草魂', '初志貫徹', '一意専心', '泰然自若', '全力疾走', '我慢', '平常心']);
-    var food = pick(['母の作るカレー', '焼き肉', 'ラーメン', '唐揚げ', 'すし', '祖母の煮物', 'ハンバーグ', 'お好み焼き', '白いご飯', 'うなぎ']);
-    var hobby = pick(['釣り', 'サウナ', '音楽を聴くこと', '読書', 'ゲーム', '料理', '映画鑑賞', '温泉めぐり', '将棋', '散歩', '対戦相手の映像を見ること']);
-    var mentorWho = pick(['高校の監督', '中学時代の監督'].concat(univ ? ['大学の監督'] : []).concat(fam.k === 'mom' ? [] : ['父']));
-    var mentorSay = pick(['お前はまだ、自分の力の半分も使っていない', '結果は変えられない。準備は変えられる', 'うまい選手より、強い選手になれ', '人の3倍やって、やっと人並みだ',
-      '打たれた日こそ、胸を張って帰れ', '野球の前に、人であれ', '迷ったら、しんどいほうを選べ', '道具を大事にしない選手は、うまくならない']);
-    /* ライバル（名前は架空、学校・チームは実在） */
-    var rvTeam = '', rvWhere = '';
-    if (c.cat === 'hs') {
-      var hl = (D.HS[last.pref] || []).filter(function (n) { return last.name.indexOf(n) !== 0; }).slice(0, 6);
-      rvTeam = hl.length ? pick(hl) : ''; if (rvTeam && !/高$/.test(rvTeam) && rvTeam !== '早稲田実') rvTeam += '高'; rvWhere = '同じ' + (last.pref === '北海道' ? '北海道' : last.pref === '東京' ? '東京' : prefFull(last.pref));
-    } else if (c.cat === 'univ') {
-      var ul = D.UNIV.filter(function (u) { return u[1] === last.lg && u[0] !== last.name; }); rvTeam = ul.length ? pick(ul)[0] : ''; rvWhere = '同じリーグ';
-    } else if (c.cat === 'corp') {
-      var cl = D.CORP.filter(function (x) { return x[2] === regionOf(last.pref) && x[0] !== last.name; }); rvTeam = cl.length ? pick(cl)[0] : ''; rvWhere = '同じ地区';
-    } else {
-      var il = D.INDY.filter(function (x) { return x[1] === last.lg && x[0] !== last.name; }); rvTeam = il.length ? pick(il)[0] : ''; rvWhere = '同じリーグ';
-    }
-    var rvName = otherName(c), rvPos = P ? pick(['投手', '投手', '強打者']) : pick(['投手', '投手', c.posLabel]);
-
-    var st = { v: 1, salt: salt, chapters: [] };
-    st.persona = [['性格', persona], ['家族', fam.t], ['野球を始めたきっかけ', trig.t + '（小学' + grade + '年）'], ['憧れの選手', idol], ['座右の銘', motto], ['好きな食べ物', food], ['趣味', hobby]];
-    if (rvTeam) st.persona.push(['ライバル', rvTeam + 'の' + rvName + '（' + rvPos + '）']);
-    var add = function (t, a1, a2, sentences) {
-      st.chapters.push({ t: t, s: (a1 === 0 ? b.y : yOf(a1)) + (a2 > a1 ? '〜' + yOf(a2) : '') + '年・' + a1 + (a2 > a1 ? '〜' + a2 : '') + '歳', p: sentences.filter(Boolean) });
+  /* ---------- 章を組み立てる ---------- */
+  function Story(c, salt, memo) {
+    memo = memo || {};
+    var Y = +memo.year || c.year, st = stagesOf(c), x = baseCtx(c, salt, Y, st), say = Teller(x), P = c.isP, PF = P ? 'P' : 'F';
+    var rgOf = function (k) { return Rng(c.id + '|' + salt + '|' + k); };
+    var yearOf = function (age) { return Y - (c.age - age); };
+    var chapters = [], chrono = [];
+    var para = function () { return Array.prototype.filter.call(arguments, Boolean).join(''); };
+    var S2 = function (rg, key, n, ex) { var o = ''; for (var i = 0; i < (n || 2); i++) o += say(rg, key, ex); return o; };
+    var labText = function (r) {
+      var k = kindOfRow(r), n = (/(\d+)/.exec(r.lab) || [0, 1])[1];
+      return k === 'hs' ? '高校' + n + '年' : k === 'univ' ? '大学' + n + '年' : r.lab;
     };
-    var done = function (s) { return s.replace(/出場$/, '出場した').replace(/選ばれる$/, '選ばれた').replace(/優勝$/, '優勝した').replace(/貢献$/, '貢献した').replace(/アピール$/, 'アピールした'); };
+    var topicsOf = function (r) { return r.topic ? r.topic.split('、') : []; };
+    var statSay = function (rg, r, L) { return L.p ? say(rg, 'statP', { lab: labText(r), pline: pline(L), v: L.v }) : L.f ? say(rg, 'statF', { lab: labText(r), bline: bline(L) }) : ''; };
+    var toneSay = function (rg, L, k) { var t = toneOf(L, k); return L.none ? '' : S2(rg, t === 'mid' ? 'yr.mid' : 'yr.' + t + '.' + PF); };
+    var tpSay = function (rg, r, t) { return say(rg, 'tp', { lab: labText(r), clause: clauseOf(t) }); };
+    var hurtOf = function (r) { return topicsOf(r).filter(function (t) { return /離脱$/.test(t); })[0]; };
+    var note = function (y, t) { chrono.push([y, t]); };
+    var wasHurt = false;
+    var hurtSay = function (rg, r) {
+      var h = hurtOf(r); if (!h) return '';
+      wasHurt = true;
+      return para(say(rg, 'hurt', { lab: labText(r), clauseHurt: clauseOf(h) }), say(rg, 'rehab'));
+    };
+    var backSay = function (rg) { if (!wasHurt) return ''; wasHurt = false; return say(rg, 'comeback'); };
+    var nextOf = function (i) { return st[i + 1] || null; };
+    var ro = c.roots;
 
-    /* 1 生い立ち */
-    var origin = 'plain', kid;
-    if (c.growth === 'early') {
-      kid = P ? pick(['4年生のころには上級生の試合で投げていて、6年ではエースで4番を任された。', '投げても打っても学年で一番。6年ではエースで主将を務めた。'])
-        : pick(['足も肩も学年で一番。4年生から6年生の試合に出て、6年では中軸を打った。', '6年では主将で4番。市の大会では、打席に立つだけで外野手が後ろに下がった。']);
-    } else if (c.growth === 'late') {
-      origin = 'wall';
-      kid = pick(['当時は体が小さく、背の順はいつも前から数えたほうが早かった。試合に出られない日も、家の前での壁当てだけは毎日続けた。',
-        '6年生になっても背番号は2桁だった。悔しくて、家の前で毎日壁当てを始めたのがこのころだ。']);
-    } else {
-      kid = pick(['特別に目立つ子ではなかったが、練習を休んだことは一度もない。', '体はクラスで真ん中くらい。それでも、ボールを遠くに投げることだけは誰にも負けなかった。',
-        '6年生で初めてレギュラーになり、' + (P ? '投手と遊撃手を兼ねた。' : c.posGroup === '外野手' ? '外野を守った。' : c.pos === 'C' ? '捕手を任された。' : '内野を守った。')]);
-    }
-    if (origin === 'plain') origin = fam.k === 'bro' ? 'bro' : fam.k === 'only' ? 'dad' : fam.k === 'mom' ? 'mom' : trig.k === 'glove' ? 'glove' : 'plain';
-    var jrT = ((c.star >= 260 || c.growth === 'early') && c.growth !== 'late' && chance(0.3)) ? npbJr(c.home) : '';
-    add('生い立ち', 0, 12, [
-      b.y + '年' + b.m + '月' + b.d + '日、' + prefFull(c.home) + 'に生まれた。' + fam.s + par.s,
-      '野球を始めたのは小学' + grade + '年。' + trig.s + '入ったのは地元の' + teamType + 'だった。' + kid +
-      (jrT ? '6年の冬には' + jrT + 'に選ばれ、12球団ジュニアトーナメントに出場している。' : '')
-    ]);
+    /* プロローグ・生い立ち・小学校 */
+    (function () {
+      var rg = rgOf('early'), secs = [];
+      chapters.push({ t: 'プロローグ', s: Y + '年 秋', secs: [{ p: [say(rg, 'prologue')] }] });
+      var p1 = para(say(rg, 'birth'), (ro && (ro.deg === 'half' || /[ァ-ヶ]/.test(c.name.mei))) ? say(rg, 'roots.name') : say(rg, 'nameOrigin'));
+      var p2 = para(ro ? say(rg, ro.deg === 'half' ? (ro.who === '父' ? 'roots.half.dad' : 'roots.half.mom') : 'roots.quarter') : '', say(rg, 'fam.' + x.fam), say(rg, 'dadJob'), say(rg, 'momWork'));
+      var p3 = para(say(rg, 'par.' + x.par), S2(rg, 'toddler'), c.throws === '左' ? say(rg, 'lefty') : '', say(rg, 'place'));
+      secs.push({ p: [p1, p2, p3] });
+      if (ro) secs.push({ h: '2つのルーツ', p: [para(say(rg, 'roots.home'), say(rg, 'roots.visit')), ro.deg === 'half' ? say(rg, 'roots.home') : ''].filter(Boolean) });
+      chapters.push({ t: '生い立ち', s: x.by + '〜' + (x.by + 6) + '年', secs: secs });
+      note(x.by, c.home + 'に生まれる');
 
-    /* 2 中学時代 */
-    var j = rows[0] ? rows[0].d : {}, club = !/中$/.test(jr.name), s2 = [];
-    var a = club ? '中学では' + jr.name + 'に入り、硬式球を握った。' + pick([
-      '「高校で通用する選手になりたい」と、片道' + pick(['40分', '1時間']) + 'かけて練習に通った。',
-      '小学生のときの先輩が何人も進んでいたチームだった。',
-      '平日は自主練習、週末は朝から夕方まで練習という生活が3年間続いた。'
-    ].concat(fam.k === 'bro' ? ['兄と同じチームを選んだ。'] : []))
-      : '中学は' + jr.name + 'の軟式野球部。' + pick([
-        'クラブチームからの誘いもあったが、仲間と同じ中学で続ける道を選んだ。',
-        '部員は20人ほど。グラウンドはほかの部と分け合いで、内野しか使えない日も多かった。',
-        '顧問の先生は野球の経験がなく、練習メニューは自分たちで考えた。'
-      ]);
-    var conv = '';
-    if (P) {
-      if (chance(0.35)) conv = '中学2年までは' + pick(['内野手', '捕手', '外野手']) + '。投手を始めたのは3年の春で、肩の強さに気づいた監督のひと言がきっかけだった。';
-      a += conv + '3年ではエース' + (j.chujiku ? 'で中軸' : '') + 'を任され、球速は最速' + (j.v || 125) + 'km/hに達した。';
-    } else {
-      a += '3年では' + (j.pos || c.posLabel) + 'で' + (j.order || 3) + '番を打った。' + (chance(0.2) ? '投手も兼ね、マウンドにも立っている。' : '');
-    }
-    if (c.growth === 'late') a += '中学の3年間で身長が' + ri(15, 22) + 'cm伸びた。ひざの成長痛に悩まされ、思いきり走れない時期もあった。';
-    var jt = rows[0] ? rows[0].topic : '';
-    if (jt === '全国大会には届かず') a += '全国大会には届かなかった。';
-    else if (/ベスト8/.test(jt)) a += '最後の大会は' + jt.replace('ベスト8', 'のベスト8') + 'で終わった。';
-    else if (jt) a += done(jt) + '。';
-    s2.push(a);
-    var toHs;
-    if (hsStrong && away) toHs = pick(['複数の強豪校から誘いを受け、選んだのは' + prefFull(hs.pref) + 'の' + hs.name + '。', '「日本一を目指せる場所でやりたい」と、' + prefFull(hs.pref) + 'の' + hs.name + 'へ進んだ。', '中学の監督の勧めで、' + prefFull(hs.pref) + 'の' + hs.name + 'へ。']) + '15歳で親元を離れ、寮生活が始まった。';
-    else if (hsStrong) toHs = pick(['地元の強豪・' + hs.name + 'から声がかかり、迷わず進学を決めた。', '「甲子園に一番近い学校で勝負したい」と、' + hs.name + 'の門をたたいた。']);
-    else if (away) toHs = '進学先は' + prefFull(hs.pref) + 'の' + hs.name + '。練習を見学した日に「ここでやりたい」と決め、親元を離れた。';
-    else toHs = pick(['高校は地元の' + hs.name + '。強豪からの誘いはなく、「家から通える学校で甲子園を目指す」と決めた。', '声をかけてくれたのは' + hs.name + 'だけだった。',
-      hs.name + 'を選んだのは、中学の先輩がいたからだ。']);
-    s2.push(toHs);
-    add('中学時代', 13, 15, s2);
+      rg = rgOf('el'); secs = [];
+      secs.push({ h: '野球との出会い', p: [para(say(rg, 'trig.' + x.trig), say(rg, 'join'), S2(rg, 'low')), para(say(rg, 'firstFeat'), S2(rg, 'drill.' + x.drillBy), say(rg, 'coachEl'))] });
+      secs.push({ h: '学校と家', p: [para(S2(rg, 'school'), say(rg, 'lesson'), c.mlb || x.essay === 'mlb' ? say(rg, 'mlb.dream') : ''), para(S2(rg, 'elFriend'), say(rg, 'elGame'))] });
+      var up = c.growth === 'early' ? 'up.early.' + PF : 'up.' + c.growth;
+      secs.push({ h: '6年生', p: [para(S2(rg, up), say(rg, rg.chance(c.growth === 'late' ? 0.35 : 0.55) ? 'sixth.win' : 'sixth.lose'), x.npb === 'in' ? say(rg, 'npbJr') : x.npb === 'miss' ? say(rg, 'npbJrMiss') : ''), para(say(rg, 'essay.' + x.essay), say(rg, 'elGrad'))] });
+      chapters.push({ t: '小学校', s: (x.by + 7) + '〜' + (x.by + 12) + '年', secs: secs });
+      note(x.by + rg.ri(7, 9), '地元の' + x.teamType + 'で野球を始める');
+      if (x.npb === 'in') note(x.by + 12, x.jrT + 'に選ばれる');
+    })();
 
-    /* 成績を文にする */
-    var pS = function (d) { return d.w + '勝' + d.l + '敗' + (d.sv ? '、' + d.sv + 'セーブ' : '') + '、防御率' + d.era; };
-    var bS = function (d) { return '打率' + d.avg + (d.hr ? '、' + d.hr + '本塁打' : ''); };
-    var hurtS = function (r) { return r.lab.replace(/^(高|大)(\d)$/, '$2年').replace(/^(社会人|入団)/, '') + 'のとき、' + r.topic.split('、')[0].replace('で離脱', '') + 'で長くチームを離れた。' + pick(['グラウンドに立てない数か月、毎日ひとりで走り続けた。「野球ができるのは当たり前じゃない」と知ったのはこのときだ。', 'リハビリの間は、スコアをつけながら相手の配球を研究した。外から見た野球が、復帰後の支えになった。', 'プレーできない日々が続いた。それでも練習の最後まで、グラウンドの隅で仲間を見ていた。']); };
-    var koshien = function (t) {
-      var m = /夏の甲子園ベスト(\d)/.exec(t);
-      if (m) return 'チームは夏の甲子園でベスト' + m[1] + 'に進んだ。';
-      if (/甲子園で準優勝/.test(t)) return 'チームは甲子園で準優勝した。';
-      if (/甲子園で優勝/.test(t)) return 'チームは甲子園で優勝した。';
-      if (/夏の甲子園に出場/.test(t)) return 'チームは夏の甲子園に出場した。';
-      if (/春のセンバツに出場/.test(t)) return 'チームは春のセンバツに出場した。';
+    /* 中学（海外育ちは渡米の章） */
+    (function () {
+      var jr = st[0], rg = rgOf('jr'), secs = [], r = jr.rows[0] || { topic: '' }, y0 = yearOf(13), strong = isStrongHS(x.hs, x.hsPref), away = x.hsPref !== c.home;
+      if (jr.k === 'ojr') {
+        secs.push({ h: '海を渡る', p: [para(say(rg, 'rs.move'), say(rg, 'rs.club')), para(say(rg, 'rs.club'), say(rg, 'rs.identity'))] });
+        secs.push({ h: '現地の野球', p: [para(P ? say(rg, 'jrY3P') : say(rg, 'jrY3F'), r.topic ? tpSay(rg, r, r.topic) : '', say(rg, 'jrBody'))] });
+        chapters.push({ t: 'アメリカへ', s: y0 + '〜' + (y0 + 2) + '年', secs: secs });
+        note(y0, '父の転勤でアメリカの' + x.town + 'へ');
+        return;
+      }
+      var club = !/中$/.test(jr.name);
+      secs.push({ h: '1年', p: [para(club ? (x.olderBro && rg.chance(0.4) ? say(rg, 'jrClubBro') : say(rg, 'jrClub')) : say(rg, 'jrSchool'), say(rg, club ? 'jrWallClub' : 'jrWallSchool'), S2(rg, 'jrY1'))] });
+      secs.push({ h: '2年', p: [para(P ? (rg.chance(0.3) ? say(rg, 'jrConvP') : say(rg, 'jrP2')) : say(rg, 'jrF2'), say(rg, c.growth === 'late' ? 'jrBodyLate' : 'jrBody'), say(rg, 'jrStudy')), para(S2(rg, 'jrCoach'), say(rg, 'buddy')), S2(rg, 'jrGame')] });
+      var t = r.topic || '', cls, ex = {};
+      if (/全国.*出場|日本選手権に出場/.test(t)) { cls = 'national'; ex.jrTopic = clauseOf(t); }
+      else if (/選ばれる/.test(t)) { cls = 'select'; ex.jrTopic = clauseOf(t); }
+      else if (/優勝/.test(t)) { cls = 'win'; ex.jrTopic = clauseOf(t); }
+      else if (/ベスト8/.test(t)) { cls = 'best8'; ex.jrTopicB = t; }
+      else if (/届かず/.test(t)) cls = 'miss'; else cls = 'none';
+      secs.push({ h: '3年', p: [para(say(rg, P ? 'jrY3P' : 'jrY3F'), say(rg, 'jrLast.' + cls, ex)), para(say(rg, 'scout.' + (strong ? (away ? 'strongAway' : 'strongHome') : (away ? 'away' : 'local'))), say(rg, 'meetHs'), say(rg, away ? 'parentsAway' : 'parentsHome'), S2(rg, 'jrGrad'))] });
+      chapters.push({ t: '中学校', s: y0 + '〜' + (y0 + 2) + '年', secs: secs });
+      note(y0, jr.name + (club ? 'で硬式野球を始める' : 'の軟式野球部に入る'));
+      if (cls === 'national' || cls === 'win' || cls === 'select') note(y0 + 2, clauseOf(t));
+    })();
+
+    /* 進路の言い回し（次の在籍先で決まる） */
+    var pathSay = function (rg, from, i) {
+      var nx = nextOf(i), y2 = yearOf(st[i].rows[st[i].rows.length - 1].age) + 1, ex = { year2: y2, year: y2 - 1 };
+      if (!nx) return from === 'hs' ? say(rg, 'hsPath.pro', ex) : from === 'univ' ? say(rg, 'univPath.pro', ex) : '';
+      var m = { univ: 'univ', corp: 'corp', indy: 'indy', ouniv: 'ovs.univ', ojc: 'ovs.jc', omilb: 'ovs.milb', oindy: 'ovs.indy' }[nx.k];
+      if (from === 'hs') return say(rg, 'hsPath.' + m, ex);
+      if (from === 'univ') return nx.k === 'oindy' ? say(rg, 'univPath.ovs', ex) : say(rg, 'univPath.' + m, ex);
       return '';
     };
 
-    var rivalS = rvTeam ? rvWhere + 'の' + rvTeam + '・' + rvName + 'とは' + (P && rvPos === '投手' ? '何度も投げ合い' : '何度も対戦し') + '、互いを意識する関係になった。' : '';
-    /* 3 高校時代 */
-    var H = by('hs'), h1 = H[0], h2 = H[1], h3 = H[2], s3 = [], x;
-    x = '';
-    if (h1) {
-      if (h1.hurt) x = hurtS(h1);
-      else if (h1.d.none) x = pick(P ? ['1年目は公式戦で投げる機会がなかった。ブルペンと走り込みの毎日だった。', '入学してすぐ、上級生との力の差を思い知った。1年目は体づくりに専念した。']
-        : ['1年目はベンチにも入れず、夏はスタンドでメガホンを握った。', '入学してすぐ、上級生との力の差を思い知った。1年目は体づくりに専念した。']);
-      else x = P ? '1年から公式戦のマウンドに上がり、' + (h1.d.w ? h1.d.w + '勝を挙げた。' : '経験を積んだ。') : '1年から試合に出て、打率' + h1.d.avg + 'を残した。';
-      var k1 = koshien(h1.topic); if (k1) x += k1 + (h1.d.none ? 'スタンドから見た甲子園が、翌年への原動力になった。' : '1年生で立った大舞台は、その後の自信になった。');
-    }
-    if (h2) {
-      if (h2.hurt) x += hurtS(h2);
-      else if (!h2.d.none) x += P ? '2年は' + pS(h2.d) + '。球速は' + h2.d.v + 'km/hまで伸びた。' : '2年は' + bS(h2.d) + '。';
-      x += koshien(h2.topic);
-    }
-    s3.push(x);
-    var turn;
-    if (c.growth === 'late') turn = '転機は' + pick(['2年の冬', '3年の春']) + '。' + (P ? pick(['投球フォームを一から作り直した', '冬の間に体重を' + ri(7, 12) + 'kg増やした', '下半身の使い方を見直した']) + 'ことで、球速が一気に上がった。'
-      : pick(['打撃フォームを一から作り直した', '冬の間に体重を' + ri(7, 12) + 'kg増やした', '毎日1000スイングを自分に課した']) + 'ことで、打球の質が変わった。');
-    else if (c.growth === 'early') turn = '早くから注目されたぶん、相手にも研究された。' + (P ? '勝てない' : '打てない') + '時期を越えられたのは、' + mentorWho + 'の「' + mentorSay + '」というひと言があったからだ。';
-    else turn = pick(['派手な転機はない。毎朝6時からの自主練習を、3年間一日も欠かさなかった。', mentorWho + 'に言われた「' + mentorSay + '」という言葉を、帽子のつばに書いていた。']);
-    x = turn + (!nextOf('hs') ? rivalS : '');
-    if (h3 && h3.hurt) x += hurtS(h3);
-    if (h3 && !h3.d.none) {
-      x += P ? '3年は' + pS(h3.d) + '、' + h3.d.so + '奪三振。最速は' + h3.d.v + 'km/hに達した。' : '3年は' + bS(h3.d) + '、' + h3.d.rbi + '打点。' + (c.hsHR >= 15 ? '高校通算本塁打は' + c.hsHR + '本を数えた。' : '');
-    }
-    var t3 = h3 ? h3.topic : '', sm;
-    if (/甲子園で優勝/.test(t3)) sm = '最後の夏、甲子園の頂点に立った。';
-    else if (/甲子園で準優勝/.test(t3)) sm = '最後の夏は甲子園の決勝で敗れ、あと一歩で頂点を逃した。';
-    else if ((sm = /夏の甲子園ベスト(\d)/.exec(t3))) sm = '最後の夏は甲子園でベスト' + sm[1] + 'まで勝ち進んだ。';
-    else if (/夏の甲子園に出場/.test(t3)) sm = '最後の夏、あこがれの甲子園の土を踏んだ。';
-    else if (/春のセンバツに出場/.test(t3)) sm = '3年春にはセンバツに出場した。夏は地方大会で敗れ、甲子園には戻れなかった。';
-    else if (/決勝で敗退/.test(t3)) sm = '最後の夏は地方大会の決勝で敗れた。甲子園まで、あと1勝だった。';
-    else if ((sm = /地方大会ベスト(\d)/.exec(t3))) sm = '最後の夏は地方大会のベスト' + sm[1] + 'で敗れ、甲子園には届かなかった。';
-    else sm = '最後の夏は地方大会で敗れ、甲子園には届かなかった。';
-    x += sm + (/U-18/.test(t3) ? '大会後にはU-18日本代表に選ばれ、初めて日の丸を背負った。' : '');
-    s3.push(x);
-    var miss = false, nx = nextOf('hs'), path;
-    if (!nx) {
-      var q = c.star >= 300 ? 12 : c.star >= 250 ? ri(9, 12) : c.star >= 200 ? ri(5, 10) : ri(2, 5);
-      path = yOf(18) + '年秋、プロ志望届を提出した。' + (q >= 12 ? '12球団すべてから調査書が届いた。' : q + '球団から調査書が届いた。');
-    } else if (nx === 'univ') {
-      miss = chance(0.22);
-      path = miss ? 'プロ志望届を出したが、ドラフトで名前は呼ばれなかった。「4年後に必ず」と誓って、' + univ.name + 'へ進む。'
-        : pick(['「今の力ではプロで通用しない」。監督と話し合い、' + univ.name + 'への進学を決めた。', 'プロのスカウトも視察に来ていたが、選んだのは進学だった。' + univ.name + 'で4年間、力をつける。']);
-    } else if (nx === 'corp') {
-      miss = chance(0.3);
-      path = miss ? 'プロ志望届を出したが、指名はなかった。卒業後は社会人野球の' + corp.name + 'へ進む。' : '卒業後は社会人野球の' + corp.name + 'へ。「働きながら野球を続けて、家族を早く安心させたい」という思いがあった。';
-    } else {
-      miss = true;
-      path = 'プロ志望届を出したが、指名はなかった。大学からの誘いを断って選んだのは' + indy.name + '。1年でも早くNPBに近づける道だった。';
-    }
-    s3.push(path);
-    add('高校時代', 16, 18, s3);
-
-    /* 4 その先 */
-    var titleRe = /首位打者|最優秀防御率|最多勝|最多本塁打|ベストナイン|本塁打王|盗塁王|最多奪三振|最多セーブ|MVP|若獅子賞/;
-    var firstTitle = function (list) {
-      for (var i = 0; i < list.length; i++) { var m = list[i].topic.split('、').filter(function (t) { return titleRe.test(t); })[0]; if (m) return { r: list[i], t: m }; }
-      return null;
-    };
-    var finalS = function (r, head) {
-      if (!r || r.d.none) return '';
-      return head + (P ? pS(r.d) + '、' + r.d.so + '奪三振。最速は' + r.d.v + 'km/h。' : bS(r.d) + (r.d.sb >= 8 ? '、' + r.d.sb + '盗塁。' : '、' + r.d.rbi + '打点。'));
-    };
-    order.forEach(function (t, idx) {
-      if (t === 'jr' || t === 'hs') return;
-      var L = by(t), f = L[0], e = L[L.length - 1], s = [], y, tt, nxt = nextOf(t), isLast = idx === order.length - 1;
-      if (!L.length) return;
-      if (t === 'univ') {
-        y = univ.name + '（' + univ.lg + '）に進んだ。';
-        if (f.hurt) y += hurtS(f);
-        else if (f.d.none) y += pick(['レベルの高さに圧倒され、1年目はリーグ戦のベンチに入れなかった。', '1年目はスタンドから先輩のプレーを見る日々。打撃投手と球拾いが仕事だった。']);
-        else y += '1年' + (/1年春から/.test(f.topic) ? '春' : '') + 'からリーグ戦に出場し、' + (P ? (f.d.w ? f.d.w + '勝を挙げた。' : 'マウンドを経験した。') : '打率' + f.d.avg + 'を残した。');
-        var ev = [];
-        L.slice(1).forEach(function (r) { if (r.hurt) ev.push([r.yr, hurtS(r)]); });
-        tt = firstTitle(L);
-        if (tt) ev.push([tt.r.yr + 0.1, tt.r.yr + '年には' + (/ベストナイン/.test(tt.t) ? 'ベストナインに選ばれた。' : tt.t.replace('リーグ', '') + 'のタイトルを獲得した。')]);
-        var jp = L.filter(function (r) { return /大学日本代表/.test(r.topic); })[0];
-        if (jp) ev.push([jp.yr + 0.2, jp.yr + '年には大学日本代表に選ばれ、日の丸を背負った。']);
-        var nat = L.filter(function (r) { return /全日本大学選手権|明治神宮大会/.test(r.topic); })[0];
-        if (nat) ev.push([nat.yr + 0.3, nat.yr + '年にはチームで' + done(nat.topic.split('、').filter(function (z) { return /全日本|神宮/.test(z); })[0]) + '。']);
-        ev.sort(function (p1, p2) { return p1[0] - p2[0]; }).forEach(function (z) { y += z[1]; });
-        s.push(y);
-        var drop = /中退/.test(univ.note || '');
-        if (drop) {
-          s.push('しかし' + L.length + '年の冬、大学を辞める。' + pick([
-            'けがが重なってプレーできない時期が続き、一度は野球から離れることも考えた。', '「少しでも早くプロに近づきたい」という思いが、日に日に強くなっていた。', '家の事情で、学費を払い続けるのが難しくなった。'
-          ]) + '次の場所に選んだのは' + (indy ? indy.name : corp ? corp.name : '独立リーグ') + 'だった。');
-        } else {
-          y = pick(['授業と練習の合間に、寮の部屋で対戦相手の映像を繰り返し見た。', '3年の秋からは主将を任された。', '教職課程を取り、教育実習では母校の教壇にも立った。', '']);
-          if (isLast && rivalS) y = rivalS;
-          y += finalS(e, '最終学年は');
-          if (!nxt) y += yOf(e.age) + '年秋、プロ志望届を提出した。';
-          else if (nxt === 'corp') y += pick(['プロ志望届を出したが、ドラフトで名前は呼ばれなかった。「2年後に必ず」と誓い、' + corp.name + 'に進む。', '「今のままではプロで通用しない」と、社会人の' + corp.name + 'で力をつける道を選んだ。']);
-          else y += 'プロ志望届を出したが、指名はなかった。企業チームからの誘いもない。それでも、野球を辞めるという選択肢はなかった。';
-          s.push(y);
-        }
-        add('大学時代', f.age, e.age, s);
-      } else if (t === 'corp') {
-        y = corp.name + 'に入社した。午前中は' + pick(['総務部', '工場の生産管理', '営業所', '資材部', '人事部']) + 'で働き、午後から練習する生活が始まる。負ければ終わりの一発勝負が続く社会人野球で、1球の重みを知った。';
-        var td = L.filter(function (r) { return /都市対抗に出場/.test(r.topic); })[0];
-        if (td) y += td.yr + '年目には都市対抗に出場し、東京ドームの' + (P ? 'マウンド' : '打席') + 'に立った。';
-        tt = firstTitle(L);
-        if (tt) y += tt.r.yr + '年目には' + (/若獅子賞/.test(tt.t) ? '都市対抗で新人賞にあたる若獅子賞を受けた。' : tt.t + 'に選ばれた。');
-        if (L.some(function (r) { return /社会人日本代表/.test(r.topic); })) y += '社会人日本代表にも名を連ねた。';
-        L.forEach(function (r) { if (r.hurt) y += hurtS(r); });
-        s.push(y);
-        y = (isLast && rivalS) ? rivalS : '';
-        y += finalS(e, L.length + '年目は');
-        if (!nxt) y += pick(['「今年だめなら、野球は仕事として続ける」。そう決めて臨んだ1年だった。', '会社に残れば安定した生活がある。それでも、プロへの思いは消えなかった。', '職場の同僚が、横断幕を作って応援してくれた。']);
-        else y += L.length + '年で会社を辞め、' + indy.name + 'へ。安定した給料を手放してでも、NPBに挑む道を選んだ。';
-        s.push(y);
-        add('社会人時代', f.age, e.age, s);
+    /* 各時代 */
+    st.forEach(function (s, i) {
+      if (s.k === 'jr' || s.k === 'ojr' || !s.rows.length) return;
+      var rg = rgOf('st' + i), secs = [], rows = s.rows, y0 = yearOf(rows[0].age), yl = yearOf(rows[rows.length - 1].age), lastStage = !nextOf(i), t, title;
+      var Ls = rows.map(function (r) { return parseLine(r.line); });
+      if (s.k === 'hs') {
+        var away = s.pref !== c.home, others = ((D.HS || {})[s.pref] || []).filter(function (n) { return n !== s.name.replace(/高$/, ''); });
+        x.kan = x.hsKan; x.rivalT = others.length ? rg.pick(others.slice(0, 6)) + '高' : '隣の県の強豪';
+        secs.push({ h: '入学', p: [para(S2(rg, away ? 'hsEnter.away' : 'hsEnter.home', 2, { year: y0 }), S2(rg, away ? 'hsDorm' : 'hsCommute'), S2(rg, 'hsShock', 3))] });
+        rows.forEach(function (r, j) {
+          var L = Ls[j], tps = topicsOf(r), p = [], a = [], b = [], ks = tps.filter(function (z) { return /甲子園|センバツ/.test(z); }), yr = j + 1;
+          var rest = tps.filter(function (z) { return ks.indexOf(z) < 0 && !/離脱$/.test(z) && !/U-18/.test(z); });
+          if (yr === 1) {
+            a.push(L.none ? S2(rg, 'hsY1.none.' + PF) : S2(rg, 'hsY1.play.' + PF), statSay(rg, r, L));
+            ks.forEach(function (z) { a.push(say(rg, 'hsKoshien2', { lab: labText(r), topic: z, clause: clauseOf(z) })); });
+            rest.forEach(function (z) { a.push(tpSay(rg, r, z)); });
+            if (!ks.length) b.push(say(rg, 'hsStand'));
+            b.push(hurtSay(rg, r), say(rg, 'life'), say(rg, 'hsWinter'));
+          } else if (yr === 2) {
+            a.push(backSay(rg), S2(rg, 'hsY2.' + PF), statSay(rg, r, L), toneSay(rg, L, 'hs'));
+            ks.forEach(function (z) { a.push(say(rg, 'hsKoshien2', { lab: labText(r), topic: z, clause: clauseOf(z) })); });
+            rest.forEach(function (z) { a.push(tpSay(rg, r, z)); });
+            b.push(hurtSay(rg, r), S2(rg, 'hsKanWord'), say(rg, 'hsSeniors'));
+            p.push(para.apply(null, a), para.apply(null, b)); a = [say(rg, 'memGame.' + PF, { lab: '高校2年' }), say(rg, 'hsRival')]; b = [say(rg, 'life'), say(rg, 'hsWinter')];
+          } else {
+            a.push(backSay(rg), say(rg, 'hsTurn.' + c.growth), say(rg, 'hsSpring3'), S2(rg, 'hsSchool'), c.mlb ? say(rg, 'mlb.hs', { lab: '高校3年' }) : '');
+            var sm = 'early', spring = '';
+            tps.forEach(function (z) {
+              if (/甲子園で優勝/.test(z)) sm = 'k1'; else if (/甲子園で準優勝/.test(z)) sm = 'k2'; else if (/甲子園ベスト4/.test(z)) sm = 'k4';
+              else if (/甲子園ベスト8/.test(z)) sm = 'k8'; else if (/夏の甲子園に出場/.test(z)) sm = 'k0'; else if (/センバツ/.test(z)) spring = z;
+              else if (/決勝で敗退/.test(z)) sm = 'lF'; else if (/地方大会ベスト4/.test(z)) sm = 'l4'; else if (/地方大会ベスト8/.test(z)) sm = 'l8';
+            });
+            if (spring) a.push(say(rg, 'hsKoshien2', { lab: '高校3年の春', topic: spring, clause: clauseOf(spring) }));
+            b.push(S2(rg, 'hsSummerIntro', 2, { year: yl }), hurtOf(r) ? hurtSay(rg, r) : '', say(rg, 'hsSummer.' + sm, { year: yl }));
+            if (/U-18/.test(r.topic)) b.push(say(rg, 'hsU18'));
+            b.push(statSay(rg, r, L), toneSay(rg, L, 'hs'), ro ? say(rg, 'roots.cheer') : '');
+            p.push(para.apply(null, a), para.apply(null, b)); a = []; b = [];
+            a.push(say(rg, 'life'));
+            if (lastStage && c.star >= 205) a.push(S2(rg, 'hsScouts'));
+            a.push(pathSay(rg, 'hs', i), S2(rg, 'hsGrad', 2, { year2: yl + 1 }));
+            if (/甲子園/.test(r.topic)) note(yl, clauseOf(tps.filter(function (z) { return /甲子園/.test(z); })[0]));
+          }
+          p.push(para.apply(null, a), para.apply(null, b));
+          secs.push({ h: yr + '年（' + yearOf(r.age) + '年）', st: r.line, p: p.filter(Boolean) });
+        });
+        chapters.push({ t: '高校', s: y0 + '〜' + yl + '年', sub: s.name, secs: secs });
+        note(y0, s.name + 'に入学');
+      } else if (s.k === 'univ') {
+        var g = /東京六大学/.test(s.lg) ? 'big6' : /東都/.test(s.lg) ? 'tohto' : /関西|阪神|近畿|京滋/.test(s.lg) ? 'kansai' : 'local';
+        var ou = (D.UNIV || []).filter(function (u) { return u[1] === s.lg && u[0] !== s.name; });
+        x.kan = x.univKan; x.rival = surname(rg, [x.sei, x.buddyS, x.aibouS]); x.rivalT = ou.length ? rg.pick(ou)[0] : '同じリーグの強豪';
+        x.aibouS = surname(rg, [x.sei, x.buddyS, x.rival]);
+        var drop = /中退/.test(s.note);
+        secs.push({ h: '入学', p: [para(S2(rg, 'univEnter', 2, { year: y0 }), S2(rg, 'univDorm'), S2(rg, 'univLg.' + g))] });
+        rows.forEach(function (r, j) {
+          var L = Ls[j], tps = topicsOf(r), a = [], b = [], yr = j + 1, lastY = j === rows.length - 1;
+          var titles = tps.filter(function (z) { return TITLE_RE.test(z); });
+          if (yr === 1) a.push(L.none ? S2(rg, 'univY1.none') : S2(rg, 'univY1.play.' + PF), statSay(rg, r, L), L.none ? '' : S2(rg, 'univWall.' + PF));
+          else a.push(backSay(rg), S2(rg, yr === 2 ? 'univY2' : yr === 3 ? 'univY3' : 'univY4'), yr === 4 && rg.chance(0.45) ? say(rg, 'univCaptain') : '', statSay(rg, r, L), toneSay(rg, L, 'univ'));
+          if (titles.length) { a.push(say(rg, 'univTitle', { lab: labText(r), title: titles.join('と') })); note(yearOf(r.age), titles.join('、') + 'を獲得'); }
+          tps.forEach(function (z) {
+            if (/全日本大学選手権|明治神宮大会/.test(z)) b.push(say(rg, 'univNational', { lab: labText(r), taikai: z.replace(/に出場$/, '') }));
+            else if (/大学日本代表/.test(z)) { b.push(say(rg, 'univJapan', { lab: labText(r) })); note(yearOf(r.age), '大学日本代表に選ばれる'); }
+          });
+          b.push(hurtSay(rg, r));
+          if (yr === 1) b.push(L.none ? S2(rg, 'univWall.' + PF) : '', say(rg, 'univLife'));
+          if (yr === 2) b.push(say(rg, 'univLife'), say(rg, 'life'));
+          if (yr === 3) b.push(say(rg, 'memGame.' + PF, { lab: '大学3年' }), S2(rg, 'univRival'), say(rg, 'life'));
+          if (yr === 4) b.push(say(rg, 'life'));
+          if (lastY && !drop) { if (lastStage) b.push(S2(rg, 'univScouts')); b.push(S2(rg, 'univLast'), pathSay(rg, 'univ', i), S2(rg, 'univGrad', 2, { year2: yl + 1 })); }
+          if (lastY && drop) b.push(say(rg, 'univDrop', { yr: yr }), say(rg, 'univDrop', { yr: yr }));
+          secs.push({ h: yr + '年（' + yearOf(r.age) + '年）', st: r.line, p: [para.apply(null, a), para.apply(null, b)].filter(Boolean) });
+        });
+        chapters.push({ t: '大学', s: y0 + '〜' + yl + '年', sub: s.name, secs: secs });
+        note(y0, s.name + 'に入学');
+      } else if (s.k === 'corp') {
+        x.kan = x.corpKan;
+        secs.push({ h: '入社', p: [para(S2(rg, 'corpEnter', 2, { year: y0 }), S2(rg, 'corpJob'), S2(rg, 'corpHard'))] });
+        var dome = false;
+        rows.forEach(function (r, j) {
+          var L = Ls[j], tps = topicsOf(r), a = [], b = [], yr = j + 1, lastY = j === rows.length - 1;
+          a.push(backSay(rg), S2(rg, 'corpYear', 2, { yr: yr }), statSay(rg, r, L), toneSay(rg, L, 'corp'));
+          tps.forEach(function (z) {
+            if (/若獅子/.test(z)) { b.push(say(rg, 'corpWaka', { lab: labText(r) })); note(yearOf(r.age), '都市対抗で若獅子賞'); }
+            else if (/都市対抗に出場/.test(z) && !dome) { dome = true; b.push(say(rg, 'corpDome', { lab: labText(r) })); }
+            else if (/社会人日本代表/.test(z)) b.push(say(rg, 'corpJapan', { lab: labText(r) }));
+            else if (!/離脱$/.test(z)) b.push(tpSay(rg, r, z));
+          });
+          b.push(hurtSay(rg, r));
+          if (yr === 1) b.push(say(rg, 'corpJob'), say(rg, 'memGame.' + PF, { lab: '社会人1年目' }));
+          if (yr === 2) b.push(S2(rg, 'corpColleague'));
+          b.push(say(rg, 'life'));
+          if (yr === 3) b.push(say(rg, 'corpHard'));
+          if (lastY && lastStage) b.push(S2(rg, 'corpUnlock'), c.age >= 26 ? say(rg, 'corpAge') : '');
+          if (lastY && !lastStage) b.push(say(rg, 'corpToIndy', { yr: rows.length }));
+          secs.push({ h: yr + '年目（' + yearOf(r.age) + '年）', st: r.line, p: [para.apply(null, a), para.apply(null, b)].filter(Boolean) });
+        });
+        chapters.push({ t: '社会人', s: y0 + '〜' + yl + '年', sub: s.name, secs: secs });
+        note(y0, s.name + 'に入社');
+      } else if (s.k === 'indy') {
+        x.kan = x.indyKan;
+        var farm = /ファーム/.test(s.lg) || s.label === 'ファーム球団', sg = false;
+        secs.push({ h: '入団', p: [para(S2(rg, farm ? 'farmEnter' : 'indyEnter', 2, { year: y0 }), S2(rg, 'indyLife'), S2(rg, 'indyManager'))] });
+        rows.forEach(function (r, j) {
+          var L = Ls[j], tps = topicsOf(r), a = [], b = [], yr = j + 1, lastY = j === rows.length - 1;
+          a.push(backSay(rg), S2(rg, 'indyYear', 2, { yr: yr }), statSay(rg, r, L), toneSay(rg, L, 'indy'));
+          var titles = tps.filter(function (z) { return TITLE_RE.test(z); });
+          if (titles.length) { a.push(say(rg, 'indyTitle', { lab: labText(r), title: titles.join('と') })); note(yearOf(r.age), titles.join('、') + 'を獲得'); }
+          tps.forEach(function (z) {
+            if (TITLE_RE.test(z) || /離脱$/.test(z)) return;
+            if (/交流戦/.test(z)) { sg = true; b.push(say(rg, 'indyScoutGame')); } else b.push(tpSay(rg, r, z));
+          });
+          b.push(hurtSay(rg, r));
+          if (yr === 1) b.push(say(rg, 'indyHungry'), say(rg, 'indyLife'), say(rg, 'memGame.' + PF, { lab: '入団1年目' }));
+          b.push(say(rg, 'life'));
+          if (yr === 2) b.push(say(rg, 'indyLife'), say(rg, 'indyHungry'));
+          if (lastY) b.push(S2(rg, 'indyFans'), sg ? '' : S2(rg, 'indyScoutGame'), S2(rg, 'indyLast'));
+          secs.push({ h: yr + '年目（' + yearOf(r.age) + '年）', st: r.line, p: [para.apply(null, a), para.apply(null, b)].filter(Boolean) });
+        });
+        chapters.push({ t: farm ? 'ファーム球団' : '独立リーグ', s: y0 + '〜' + yl + '年', sub: s.name, secs: secs });
+        note(y0, s.name + 'に入団');
       } else {
-        var farm = /ファーム/.test(indy.lg || '');
-        y = farm ? indy.name + 'に入団した。NPBの2軍と同じリーグで戦える場所で、スカウトの目に触れる機会を求めた。'
-          : indy.name + '（' + indy.lg + '）に入団した。月給は十数万円。シーズンオフは' + pick(['引っ越しのアルバイト', '農家の手伝い', '飲食店の仕込み', '野球教室のコーチ']) + 'で生活をつないだ。';
-        y += '「NPBに行けなければ意味がない」。そう言い聞かせて、毎日グラウンドに立った。';
-        L.forEach(function (r) { if (r.hurt) y += hurtS(r); });
-        s.push(y);
-        y = rivalS + finalS(e, L.length + '年目は');
-        tt = firstTitle(L);
-        if (tt) y += tt.r.yr + '年目に' + tt.t + 'のタイトルを手にした。';
-        y += 'スカウトが視察に来た試合で、' + (P ? pick(['自己最速をたたき出した。', '8回を無失点に抑えた。', '3者連続三振で試合を締めた。']) : pick(['決勝の本塁打を放った。', '3安打を放った。', '好守を連発した。']));
-        s.push(y);
-        add(farm ? 'ファーム球団時代' : '独立リーグ時代', f.age, e.age, s);
+        /* 海外 */
+        var raised = c.ovs && c.ovs.route === 'raised';
+        x.ovsT = s.name; x.ovsPref = s.pref; x.ovsLg = s.lg || ''; x.kan = 'コーチ'; x.ovsYears = yl - (raised ? yearOf(13) : y0) + 1;
+        if (s.k === 'ohs') {
+          secs.push({ h: '入学', p: [para(say(rg, 'rs.hs'), say(rg, 'rs.identity'))] });
+          rows.forEach(function (r, j) {
+            var L = Ls[j], a = [backSay(rg), say(rg, 'rs.hsYear', { lab: r.lab }), statSay(rg, r, L), toneSay(rg, L, 'hs')];
+            topicsOf(r).forEach(function (z) { if (!/離脱$/.test(z)) a.push(tpSay(rg, r, z)); });
+            a.push(hurtSay(rg, r));
+            if (j === rows.length - 1) a.push(c.mlb ? say(rg, 'mlb.hs', { lab: r.lab }) : '', say(rg, 'rs.decide'), lastStage ? say(rg, 'ovsWhyNpb') : '');
+            secs.push({ h: r.lab.replace('米高', '') + '生（' + yearOf(r.age) + '年）', st: r.line, p: [para.apply(null, a)] });
+          });
+          chapters.push({ t: 'アメリカの高校', s: y0 + '〜' + yl + '年', sub: s.name, secs: secs });
+          note(y0, s.name + 'に入学');
+          return;
+        }
+        var kind = s.k, tf = /編入/.test(s.note);
+        if (tf) secs.push({ h: '編入', p: [say(rg, 'ovsTransfer')] });
+        else if (raised) secs.push({ h: '進学', p: [para('高校を卒業すると、' + s.pref + 'の' + s.name + 'に進んだ。', kind === 'ojc' ? say(rg, 'ovsJc') : say(rg, 'ovsYear', { lab: '1年目', yr: 1 }))] });
+        else secs.push({ h: '渡米', p: [para(S2(rg, 'ovsLand', 2, { year: y0 }), kind === 'omilb' ? say(rg, 'ovsMilb') : kind === 'oindy' ? say(rg, 'ovsIndyUs') : say(rg, 'ovsEnglish'), S2(rg, 'ovsBall.' + PF))] });
+        rows.forEach(function (r, j) {
+          var L = Ls[j], a = [], b = [], lastY = j === rows.length - 1, n = j + 1;
+          a.push(backSay(rg));
+          if (kind === 'omilb') a.push(say(rg, 'ovsMilb'));
+          else if (kind === 'oindy') a.push(say(rg, 'ovsIndyUs'));
+          else a.push(S2(rg, 'ovsYear', 2, { lab: r.lab, yr: n }));
+          a.push(statSay(rg, r, L), toneSay(rg, L, 'univ'));
+          topicsOf(r).forEach(function (z) {
+            if (/離脱$/.test(z) || /自由契約/.test(z)) return;
+            if (/サマーリーグ|ケープコッド/.test(z)) b.push(say(rg, 'ovsSummer')); else b.push(tpSay(rg, r, z));
+          });
+          b.push(hurtSay(rg, r));
+          if (n === 1) b.push(kind === 'ojc' && !raised ? say(rg, 'ovsJc') : '', S2(rg, 'ovsFood'));
+          if (n === 2) b.push(raised ? '' : say(rg, 'ovsFamily'), kind === 'ouniv' || kind === 'ojc' ? say(rg, 'ovsEnglish') : say(rg, 'ovsFood'));
+          if (n === 3) b.push(say(rg, 'ovsBall.' + PF));
+          if (n === 1 || lastY) b.push(say(rg, 'memGame.' + PF, { lab: r.lab }));
+          if (n >= 2) b.push(say(rg, 'life'));
+          if (lastY && kind === 'omilb') b.push(say(rg, 'ovsRelease', { lab: r.lab }), say(rg, 'ovsRelease', { lab: r.lab }));
+          if (lastY && lastStage) b.push(c.mlb ? say(rg, 'mlb.hs', { lab: r.lab }) : '', say(rg, 'ovsScouts'), say(rg, 'ovsWhyNpb'), say(rg, 'ovsWhyNpb'));
+          secs.push({ h: r.lab + '（' + yearOf(r.age) + '年）', st: r.line, p: [para.apply(null, a), para.apply(null, b)].filter(Boolean) });
+        });
+        chapters.push({ t: { ouniv: 'アメリカの大学', ojc: 'アメリカの短大', omilb: 'マイナーリーグ', oindy: 'アメリカの独立リーグ' }[kind], s: y0 + '〜' + yl + '年', sub: s.name, secs: secs });
+        note(y0, tf ? s.name + 'に編入' : kind === 'omilb' ? s.name + 'でプロ生活を始める' : s.name + 'に入る');
       }
     });
 
-    /* ドラフトの場面（球団・順位は入団メモから入れる） */
-    st.draft = {
-      place: { hs: pick(['学校の会議室', '校長室の隣の応接室']), univ: pick(['大学の会見場', '野球部の寮の食堂']), corp: '会社の会議室', indy: pick(['球団事務所', '球場の一室']) }[c.cat],
-      who: pick(['両親と監督', 'チームメートたち', '監督と部長']),
-      quote: pick(['「小さいころからの夢がかなった。でも、ここがスタートライン」。会見では、そう言って表情を引き締めた。', '「支えてくれた人たちの顔が浮かんだ」。会見では何度も言葉を詰まらせた。',
-        '「1年目から勝負する」。会見では最後まで表情を崩さなかった。', '会見のあと、最初に電話をかけたのは' + (fam.k === 'mom' ? pick(['母', '中学時代の監督']) : pick(['祖父', '母', '中学時代の監督', '父'])) + 'だった。']),
-      ikusei: '背番号は3桁。「ここからはい上がる」と短く話した。',
-      miss: '「この悔しさは一生忘れない。来年、必ず呼ばれる選手になる」。翌朝も、いつもと同じ時間にグラウンドに出た。'
-    };
-
-    /* その後の人生（想像） */
-    st.future = future(c, { origin: origin, hs: hs, P: P, yOf: yOf });
-
-    /* 書き出しの一文 */
-    st.lead = hurtRow ? 'けがでプレーできない日々を越えて、ドラフトの日を迎えた' + me + 'の歩み。'
-      : (miss || c.cat === 'indy') ? '一度は名前を呼ばれなかった。それでも諦めなかった' + me + 'の歩み。'
-        : origin === 'wall' ? '家の前の壁当てから始まった、遅れて伸びた' + me + 'の歩み。'
-          : c.growth === 'early' ? '小学生のころから名前を知られた' + me + 'が、期待を背負って歩んだ道。'
-            : origin === 'bro' ? '兄の背中を追いかけて、ここまで来た' + me + 'の歩み。'
-              : origin === 'dad' ? '父とのキャッチボールから始まった、' + me + 'の歩み。'
-                : origin === 'mom' ? '母と二人三脚で歩んできた、' + me + 'の歩み。'
-                  : origin === 'glove' ? '祖父に買ってもらったグラブから始まった、' + me + 'の歩み。'
-                    : away ? '15歳で親元を離れ、' + prefFull(hs.pref) + 'で力をつけた' + me + 'の歩み。'
-                      : pick(['派手さはない。毎日の積み重ねでここまで来た' + me + 'の歩み。', prefFull(c.home) + 'で生まれ育ち、こつこつ力をつけた' + me + 'の歩み。']);
-    return st;
+    var out = { v: 2, salt: salt, chapters: chapters, chrono: chrono, ctx: x, say: say, rgOf: rgOf, yearOf: yearOf, st: st, Y: Y, para: para, note: note };
+    return out;
   }
 
-  function future(c, o) {
-    var P = o.P, Y = c.year, A = c.age, y1 = Y + 1, hsKid = c.cat === 'hs';
-    var w = c.star >= 400 ? [55, 35, 8, 2, 0] : c.star >= 350 ? [25, 45, 22, 6, 2] : c.star >= 300 ? [8, 35, 37, 15, 5] : c.star >= 250 ? [3, 20, 37, 27, 13] : c.star >= 200 ? [2, 12, 28, 33, 25] : [1, 8, 21, 35, 35];
-    if (hsKid) w = [w[0] + 2, w[1] + 3, w[2], w[3], w[4] + 3];
-    var tier = wpick(['legend', 'star', 'regular', 'fringe', 'bust'], function (x, i) { return w[i]; });
-    var ret = tier === 'legend' ? ri(38, 43) : tier === 'star' ? ri(35, 40) : tier === 'regular' ? ri(32, 37) : tier === 'fringe' ? Math.max(A + 5, ri(27, 32)) : A + ri(3, 6);
-    var yAt = function (age) { return Y + (age - A); };
-    var debut = hsKid ? (tier === 'legend' || c.star >= 300 ? y1 + ri(0, 1) : y1 + ri(1, 3)) : (tier === 'bust' ? y1 + ri(0, 2) : y1 + ri(0, 1));
-    var peakAge = Math.min(ret - 3, Math.max(A + 4, ri(25, 29))), p = [], s, tot, after, moved = false, big = tier === 'legend' || tier === 'star';
-    var startS = debut === y1 ? 'プロ1年目の' + y1 + '年から1軍の舞台に立った。' : 'プロ入り後は2軍で力をつけ、' + debut + '年に1軍デビューを果たした。';
-    if (P) {
-      var sp = c.role === 'SP', W, SV;
-      if (tier === 'legend') {
-        W = sp ? ri(150, 215) : ri(40, 70); SV = sp ? 0 : ri(250, 400);
-        s = startS + (sp ? (debut === y1 ? '先発ローテーションを守って' + ri(9, 14) + '勝を挙げ、新人王に選ばれた。' : 'そこから3年続けて2桁勝利を挙げ、球界を代表する投手になる。')
-          : 'すぐに勝ちパターンの一角を任され、' + ri(2, 3) + '年目には抑えに定着した。');
-        p.push(s);
-        s = yAt(peakAge) + '年には' + (sp ? ri(15, 19) + '勝、防御率1点台で' + pick(['最多勝と最優秀防御率', '沢村賞', '投手三冠']) + 'に輝いた。' : ri(38, 46) + 'セーブで最多セーブのタイトルを獲得した。') + '{T}のエース格として、国際大会の日本代表でも重要な場面を任された。';
-        if (chance(0.4)) { var ym = yAt(Math.min(ret - 6, peakAge + ri(1, 3))); s += ym + '年オフにはポスティングでメジャーリーグへ移籍。海を渡ってからも第一線で投げ続けた。'; tot = '日米通算'; moved = true; }
-        p.push(s);
-        p.push(ret + '歳の' + yAt(ret) + '年に現役を引退。' + (tot || '通算') + (sp ? W + '勝' : SV + 'セーブ') + 'は、' + (sp ? (W >= 200 ? '名球会入りの条件を満たす数字だった。' : '同世代で抜けた数字だった。') : (SV >= 250 ? '名球会入りの条件を満たす数字だった。' : '歴代でも上位に入る数字だった。')));
-      } else if (tier === 'star') {
-        W = sp ? ri(90, 140) : ri(30, 55); SV = sp ? 0 : ri(120, 220);
-        p.push(startS + (sp ? ri(3, 4) + '年目に初めて2桁勝利を挙げ、先発の柱に成長する。' : ri(2, 4) + '年目から勝ちパターンの継投に入り、ブルペンに欠かせない存在になった。'));
-        s = yAt(peakAge) + '年には' + (sp ? ri(12, 16) + '勝を挙げて' + pick(['最多勝', '最優秀防御率', '最多奪三振']) + 'のタイトルを獲得。' : ri(30, 40) + 'セーブを挙げて' + pick(['最多セーブ', '最優秀中継ぎ']) + 'のタイトルを獲得。');
-        if (chance(0.35)) s += ri(29, 32) + '歳のときには' + (c.throws + pick(['肘', '肩'])) + 'の手術を受け、1年をリハビリに費やした。復帰した日の拍手を、今も覚えている。';
-        else if (chance(0.4)) { s += ri(30, 33) + '歳でFA権を行使し、新しいチームでもう一度輝いた。'; moved = true; }
-        p.push(s);
-        p.push(ret + '歳の' + yAt(ret) + '年に現役を引退。通算' + (sp ? W + '勝' : SV + 'セーブ、' + ri(450, 650) + '試合登板') + '。長く1軍で投げ続けた。');
-      } else if (tier === 'regular') {
-        W = sp ? ri(45, 85) : ri(15, 35);
-        p.push(startS + (sp ? '先発と中継ぎを行き来しながら経験を積み、' + ri(3, 5) + '年目に先発ローテーションに定着した。' : '敗戦処理から始まり、' + ri(3, 5) + '年目には勝ちパターンを任されるようになった。'));
-        p.push(yAt(peakAge) + '年の' + (sp ? ri(9, 12) + '勝' : ri(50, 65) + '試合登板') + 'がキャリアハイ。' + pick(['大きなタイトルには届かなかったが、毎年きっちり仕事をする投手として信頼された。', '30歳を過ぎてからは球種を増やし、投球の幅で勝負した。', 'トレードで移った先でも、貴重な戦力として投げ続けた。']));
-        p.push(ret + '歳の' + yAt(ret) + '年に現役を引退。通算' + (sp ? W + '勝' : ri(350, 520) + '試合登板、' + W + '勝') + '。');
-      } else if (tier === 'fringe') {
-        W = sp ? ri(8, 28) : ri(3, 14);
-        p.push(startS + '1軍と2軍を行き来する年が続いた。' + pick(['2軍では抑えられても、1軍の打者には同じ球が通用しなかった。', 'いい時期が長く続かず、あと一歩のところで定着を逃した。']));
-        p.push(yAt(Math.min(ret - 1, peakAge)) + '年には' + (sp ? ri(4, 7) + '勝' : ri(25, 40) + '試合に登板') + 'して存在感を見せたが、その後は出番が減っていく。' + yAt(ret) + '年オフに戦力外通告を受け、' + ret + '歳でユニホームを脱いだ。通算' + (sp ? W + '勝' : ri(90, 220) + '試合登板、' + W + '勝') + '。');
-      } else {
-        W = ri(0, 4);
-        p.push('プロ入り後は2軍で過ごす時間が長かった。' + pick([c.throws + '肘を痛め、2年目の大半をリハビリに費やした。', '制球に苦しみ、2軍でも結果を残せない日が続いた。', '2軍では抑えられても、1軍の打者は甘い球を見逃してくれなかった。']));
-        p.push(yAt(ret) + '年オフ、戦力外通告を受けた。' + ret + '歳。1軍での成績は' + ri(3, 25) + '試合登板、' + W + '勝。' + pick(['「悔いはある。でも、やれることは全部やった」。', '最後の登板で投げた' + c.ab.velo + 'km/hは、自己最速に並ぶ球だった。']));
-      }
-    } else {
-      var Hh, HR, sl = c.arche === 'slugger' || c.arche === 'powerarm', fast = c.arche === 'speed', glove = c.arche === 'defense';
-      if (tier === 'legend') {
-        Hh = ri(1900, 2500); HR = sl ? ri(350, 480) : fast ? ri(60, 130) : ri(180, 300);
-        p.push(startS + (debut === y1 ? '開幕からレギュラーをつかみ、新人王に選ばれた。' : '翌年にはレギュラーに定着し、' + (sl ? '20本塁打を超えた。' : fast ? '30盗塁を決めた。' : '打率3割を残した。')));
-        s = yAt(peakAge) + '年には' + (sl ? ri(40, 52) + '本塁打で' + pick(['本塁打王と打点王の2冠', '本塁打王', '三冠王']) : fast ? '打率3割と' + ri(40, 60) + '盗塁で' + pick(['盗塁王', '最多安打と盗塁王']) : glove ? 'ゴールデングラブ賞とベストナインを同時に受賞し、' + pick(['最多安打', '首位打者']) : '打率.3' + ri(30, 60) + 'で' + pick(['首位打者', '首位打者とMVP'])) + 'に輝いた。{T}の顔として、国際大会の日本代表でも中軸を担った。';
-        if (chance(sl ? 0.4 : 0.3)) { s += yAt(Math.min(ret - 6, peakAge + ri(1, 3))) + '年オフにはメジャーリーグへ移籍し、海の向こうでも' + (sl ? '本塁打を重ねた。' : '安打を重ねた。'); tot = '日米通算'; moved = true; }
-        p.push(s);
-        p.push(ret + '歳の' + yAt(ret) + '年に現役を引退。' + (tot || '通算') + Hh + '安打、' + HR + '本塁打。' + (Hh >= 2000 ? '2000安打を達成し、名球会に名を刻んだ。' : '記録にも記憶にも残る選手だった。'));
-      } else if (tier === 'star') {
-        Hh = ri(1300, 1850); HR = sl ? ri(220, 330) : fast ? ri(40, 90) : ri(90, 180);
-        p.push(startS + ri(2, 4) + '年目にレギュラーをつかみ、' + (sl ? '中軸を打つようになった。' : fast ? '1番打者に定着した。' : glove ? '守備の要になった。' : '上位打線に定着した。'));
-        s = yAt(peakAge) + '年には' + (sl ? ri(28, 38) + '本塁打、' + ri(90, 115) + '打点' : fast ? '打率.2' + ri(85, 99) + '、' + ri(30, 45) + '盗塁' : glove ? 'ゴールデングラブ賞を受賞し、打っても打率.2' + ri(75, 95) : '打率.3' + ri(5, 30) + '、' + ri(12, 22) + '本塁打') + 'の成績でベストナインに選ばれた。';
-        if (chance(0.35)) { s += ri(30, 33) + '歳でFA権を行使し、新しいチームでも主力として働いた。'; moved = true; }
-        else if (chance(0.3)) s += ri(28, 31) + '歳のときには大きなけがで長く離脱したが、翌年に復活してカムバック賞を受けた。';
-        p.push(s);
-        p.push(ret + '歳の' + yAt(ret) + '年に現役を引退。通算' + Hh + '安打、' + HR + '本塁打。長く主力として活躍した。');
-      } else if (tier === 'regular') {
-        Hh = ri(700, 1200); HR = sl ? ri(100, 190) : fast ? ri(15, 50) : ri(35, 95);
-        p.push(startS + '代打や守備固めで出番を重ね、' + ri(3, 5) + '年目にレギュラーの座をつかんだ。');
-        p.push(yAt(peakAge) + '年の' + (sl ? ri(18, 26) + '本塁打' : fast ? ri(22, 34) + '盗塁' : '打率.2' + ri(78, 99)) + 'がキャリアハイ。' + pick(['大きなタイトルには届かなかったが、どの打順でも仕事をする選手として重宝された。', '30歳を過ぎてからは複数のポジションを守り、チームを助けた。', 'トレードで移った先でも、貴重な戦力として働き続けた。']));
-        p.push(ret + '歳の' + yAt(ret) + '年に現役を引退。通算' + Hh + '安打、' + HR + '本塁打。');
-      } else if (tier === 'fringe') {
-        Hh = ri(80, 450); HR = sl ? ri(10, 50) : ri(2, 20);
-        p.push(startS + '1軍と2軍を行き来する年が続いた。' + pick(['2軍では打てても、1軍の投手の球には差し込まれた。', '守備と走塁では使われたが、打撃でアピールしきれなかった。']));
-        p.push(yAt(Math.min(ret - 1, peakAge)) + '年には' + ri(70, 110) + '試合に出て存在感を見せたが、その後は出番が減っていく。' + yAt(ret) + '年オフに戦力外通告を受け、' + ret + '歳でユニホームを脱いだ。通算' + Hh + '安打、' + HR + '本塁打。');
-      } else {
-        Hh = ri(0, 55);
-        p.push('プロ入り後は2軍で過ごす時間が長かった。' + pick(['プロの速球に差し込まれ、2軍でも打率が上がらなかった。', '腰を痛め、思うようにバットを振れない時期が続いた。', '同じポジションに不動のレギュラーがいて、出番は限られた。']));
-        p.push(yAt(ret) + '年オフ、戦力外通告を受けた。' + ret + '歳。1軍での成績は通算' + Hh + '安打。' + pick(['「悔いはある。でも、やれることは全部やった」。', '初安打のボールは、今も実家の居間に飾ってある。']));
-      }
-    }
-    var coach = P ? '投手' : pick(['打撃', '守備走塁']);
-    after = big ? pick([(moved ? '引退後は古巣の{T}に戻り、' : '引退後は{T}に残り、') + coach + 'コーチとして後輩を指導している。', '引退後は解説者に。落ち着いた語り口と、選手の気持ちに寄り添う解説が評判だ。', '引退後は指導者の道へ進み、将来の監督候補として名前が挙がっている。'])
-      : tier === 'regular' ? pick(['引退後は2軍の' + coach + 'コーチに就いた。', '引退後はスカウトに転身し、' + prefFull(c.home) + 'の球場を回っている。', '引退後は球団職員として、子ども向けの野球教室を担当している。'])
-        : pick(['その後は' + (P ? '打撃投手' : c.pos === 'C' ? 'ブルペン捕手' : '球団スタッフ') + 'としてチームを支えた。', '引退後は地元の' + prefFull(c.home) + 'に戻り、会社勤めのかたわら、週末は少年野球のコーチをしている。',
-          '引退後は母校・' + o.hs.name + 'のコーチになり、後輩たちと甲子園を目指している。', '独立リーグで1年プレーしたあと、指導者の道へ進んだ。', '引退後は一般企業に就職した。営業先で名前を覚えてもらえるのは、プロ野球選手だった数年間のおかげだと笑う。']);
-    var close = { wall: '実家の前の壁には、今もボールの跡が残っている。', bro: '兄は今も、一番厳しい解説者だ。', dad: '今でも年に一度、実家に帰ると父とキャッチボールをする。', mom: '引退を決めた日、最初に報告したのは母だった。',
-      glove: '祖父に買ってもらった最初のグラブは、今も手元にある。', plain: '「野球を始めた日の気持ちを、まだ覚えている」という。' }[o.origin];
-    p.push(after + close);
-    var nextTry = c.cat === 'hs' ? '卒業後は大学で野球を続け、4年後にもう一度ドラフトを待った。' : '翌年も同じユニホームを着て、もう一度ドラフトを待った。';
-    var missP = [nextTry + pick(['下位ながら指名を受け、遅れてプロの世界に入った。遠回りしたぶん、1軍で初めてユニホームを着た日の景色は忘れられないという。',
-      '育成で指名を受け、背番号3桁からプロの世界に入った。支配下登録をつかんだ日、最初に電話をかけたのは' + o.hs.name + 'の監督だった。',
-      'それでも名前は呼ばれず、その年かぎりで第一線を退いた。今は働きながら、週末に地元の子どもたちへ野球を教えている。']), close];
-    return { tier: tier, p: p, miss: missP,
-      ikusei: '背番号3桁からのスタートだった。支配下登録を勝ち取ったのは' + (tier === 'bust' ? ri(2, 3) : debut - y1 + 1) + '年目の' + pick(['夏', '春', '開幕前']) + '。' };
-  }
-
-  /* ---------- 入団メモに合わせて組み立てる ---------- */
-  function teamName(rec) { return rec ? (rec.team === 'other' ? (rec.teamOther || '') : (rec.team || '')) : ''; }
-  function draftChapter(c, rec, st) {
-    var T = teamName(rec), rk = rec ? rec.rank || '' : '', yr = rec ? rec.year : c.year, d = st.draft, p = [];
-    var head = yr + '年10月のドラフト会議。' + d.place + 'で' + d.who + 'と中継を見つめた。';
-    var o = { t: 'ドラフト', s: yr + '年・' + c.age + '歳', p: p, pending: false };
-    if (rk === '指名なし') { p.push(head + '最後の指名が終わっても、名前は呼ばれなかった。' + d.miss); return o; }
-    if (!T && !rk) { p.push(yr + '年10月、ドラフト会議の日を迎える。' + d.place + 'で' + d.who + 'と中継を見つめ、名前が呼ばれるのを待つ。'); o.pending = true; return o; }
-    var who = T || '指名した球団', s;
-    if (/^育成/.test(rk)) s = head + '支配下の指名が終わっても、名前は呼ばれない。育成ドラフトに入り、' + who + 'が' + rk + 'で名前を読み上げた。' + d.ikusei;
-    else {
-      if (rk === '1位') s = head + who + 'が1位で名前を読み上げると、部屋に歓声が上がった。';
-      else if (rk === '外れ1位') s = head + '最初の入札では名前が挙がらなかった。抽選のあと、' + who + 'が1位で名前を読み上げた。';
-      else if (/^[4-8]位/.test(rk)) s = head + '上位の指名が終わっても、名前は呼ばれない。長い時間のあと、' + who + 'から' + rk + 'で指名を受けた。';
-      else if (rk) s = head + who + 'から' + rk + 'で指名を受けた。';
-      else s = head + who + 'から指名を受けた。';
-      s += d.quote;
-    }
-    p.push(s);
-    return o;
-  }
-  function futureChapter(c, rec, st) {
-    var T = teamName(rec), rk = rec ? rec.rank || '' : '', f = st.future, yr = rec ? rec.year : c.year;
-    var fix = function (s) { return s.replace(/\{T\}/g, T || '入団した球団'); };
-    var o = { t: 'その後の人生（想像）', s: (yr + 1) + '年〜', p: [] };
-    if (rk === '指名なし') { o.p = f.miss.map(fix); return o; }
-    o.p = f.p.map(fix);
-    if (/^育成/.test(rk)) o.p[0] = f.ikusei + o.p[0];
-    return o;
-  }
-  function chapters(c, rec, st) { return st.chapters.concat([draftChapter(c, rec, st), futureChapter(c, rec, st)]); }
-  function toText(c, rec, st) {
-    var L = ['■ ' + c.name.sei + ' ' + c.name.mei + 'の物語', st.lead, ''];
-    st.persona.forEach(function (x) { L.push(x[0] + ': ' + x[1]); });
-    chapters(c, rec, st).forEach(function (ch) { L.push(''); L.push('【' + ch.t + '】' + ch.s); ch.p.forEach(function (s) { L.push(s); }); });
-    return L.join('\n');
-  }
-
-  return { build: build, chapters: chapters, toText: toText, VERSION: 1 };
+  var api = { VERSION: 2, _Story: Story, _Rng: Rng, _clamp: clamp, _BANK: BANK, _fill: function (t, c, r) { return fill(t, c, r); } };
+  return api;
 });
